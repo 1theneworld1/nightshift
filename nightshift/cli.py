@@ -1,0 +1,172 @@
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from . import __version__, jobs, quota, review, runner, store
+from .store import NightshiftError
+
+
+def _print_results(results: list[dict]) -> None:
+    if not results:
+        print("nothing due")
+    for res in results:
+        if res["action"] == "skipped":
+            print(f"job #{res['job']}: deferred - {res['reason']}")
+        elif res["action"] == "would-run":
+            print(f"job #{res['job']}: would run now")
+        else:
+            print("  " + review.run_line(res["run"]))
+            if res["run"]["review"] == "pending":
+                rid = res["run"]["id"]
+                print(f"      keep: nightshift approve {rid}   undo: nightshift reject {rid}")
+
+
+def _interrupted(results: list[dict]) -> bool:
+    return any(r.get("run", {}).get("status") == "interrupted" for r in results)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="nightshift",
+        description="A local, quota-aware night shift for coding agents: queue tasks, let an unattended agent work, "
+                    "review a morning brief, roll back exactly what you do not want.",
+    )
+    parser.add_argument("--root", type=Path, default=None, help="project folder (default: current folder or the nearest parent with .nightshift)")
+    parser.add_argument("--version", action="version", version=__version__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_add = sub.add_parser("add", help="queue a task")
+    p_add.add_argument("task")
+    p_add.add_argument("--scope", action="append", default=[], metavar="GLOB", help="the agent may only change files matching this (repeatable); other changes are reverted automatically")
+    p_add.add_argument("--deny", action="append", default=[], metavar="GLOB", help="files the agent must never change (repeatable); .env, *.pem, *.key and ssh keys are always denied")
+    p_add.add_argument("--agent", default=None, help="agent command; {prompt} is replaced by the task (default: $NIGHTSHIFT_AGENT or `claude -p --permission-mode acceptEdits {prompt}`)")
+    when = p_add.add_mutually_exclusive_group()
+    when.add_argument("--at", metavar="HH:MM", help="run once at the next HH:MM (local time)")
+    when.add_argument("--daily", metavar="HH:MM", help="run every day at HH:MM (local time)")
+    when.add_argument("--every", metavar="DURATION", help="run now, then every 30m / 6h / 1d")
+    p_add.add_argument("--max-minutes", type=float, default=30.0, help="kill the agent after this long (default 30)")
+    p_add.add_argument("--keep-on-fail", action="store_true", help="keep partial changes (for review) when the agent fails instead of rolling back")
+
+    sub.add_parser("list", help="list queued jobs")
+    p_rm = sub.add_parser("rm", help="remove a job")
+    p_rm.add_argument("job_id", type=int)
+
+    p_run = sub.add_parser("run", help="run due jobs once (use with cron / Task Scheduler) or keep watching")
+    p_run.add_argument("--watch", action="store_true", help="keep running; check for due jobs every --interval seconds")
+    p_run.add_argument("--interval", type=float, default=60.0, help="seconds between checks with --watch (default 60)")
+    p_run.add_argument("--job", type=int, default=None, help="run this job now, even if it is not due")
+    p_run.add_argument("--ignore-quota", action="store_true", help="run even if the plan limits are high")
+    p_run.add_argument("--dry-run", action="store_true", help="show what would run or be deferred")
+
+    p_brief = sub.add_parser("brief", help="what happened while you were away, what needs review")
+    p_brief.add_argument("--peek", action="store_true", help="do not move the 'since last brief' marker")
+    p_show = sub.add_parser("show", help="details of one run")
+    p_show.add_argument("run_id", type=int)
+    p_app = sub.add_parser("approve", help="keep the changes of a run")
+    p_app.add_argument("run_id", type=int)
+    p_rej = sub.add_parser("reject", help="roll back exactly what a run changed (never overwrites newer edits)")
+    p_rej.add_argument("run_id", type=int)
+
+    p_rule = sub.add_parser("rule", help="pinned rules injected into every agent prompt")
+    rule_sub = p_rule.add_subparsers(dest="rule_command", required=True)
+    p_radd = rule_sub.add_parser("add")
+    p_radd.add_argument("text")
+    rule_sub.add_parser("list")
+    p_rrm = rule_sub.add_parser("rm")
+    p_rrm.add_argument("number", type=int)
+
+    sub.add_parser("snapshots", help="list snapshots (each run takes a before and an after snapshot)")
+    p_restore = sub.add_parser("restore", help="restore a snapshot, e.g. the kept work of a failed run (takes a safety snapshot first)")
+    p_restore.add_argument("snapshot_id")
+    p_restore.add_argument("--clean", action="store_true", help="also delete files added after the snapshot")
+    p_prune = sub.add_parser("prune", help="delete old snapshots (never those a pending review needs) and unused blobs")
+    p_prune.add_argument("--keep", type=int, default=50, help="number of newest snapshots to keep (default 50)")
+
+    p_status = sub.add_parser("statusline", help="Claude Code statusline command: records plan usage from stdin so runs can respect your limits")
+    p_status.add_argument("--quiet", action="store_true", help="record only, print nothing (to chain with your own statusline)")
+    return parser
+
+
+def _dispatch(root: Path, args: argparse.Namespace) -> int:
+    cmd = args.command
+    if cmd == "add":
+        job = jobs.add_job(root, args.task, scope=args.scope, deny=args.deny, agent=args.agent, at=args.at,
+                           daily=args.daily, every=args.every, max_minutes=args.max_minutes, keep_on_fail=args.keep_on_fail)
+        print(f"job #{job['id']} queued")
+        print(jobs.describe_job(job))
+    elif cmd == "list":
+        queue = jobs.list_jobs(root)
+        print("\n".join(jobs.describe_job(j) for j in queue) if queue else "no jobs")
+    elif cmd == "rm":
+        print(f"removed job #{jobs.remove_job(root, args.job_id)['id']}")
+    elif cmd == "run":
+        kwargs = {"ignore_quota": args.ignore_quota, "dry_run": args.dry_run, "only": args.job}
+        if args.watch and not args.dry_run:
+            try:
+                for results in runner.watch(root, interval=args.interval, **kwargs):
+                    _print_results(results)
+                    if _interrupted(results):
+                        return 130
+            except KeyboardInterrupt:
+                return 130
+            return 0
+        results = runner.run_due(root, **kwargs)
+        _print_results(results)
+        if _interrupted(results):
+            return 130
+    elif cmd == "brief":
+        print(review.brief(root, peek=args.peek))
+    elif cmd == "show":
+        print(review.show_run(root, args.run_id))
+    elif cmd == "approve":
+        print(f"run #{review.approve_run(root, args.run_id)['id']} approved: changes kept")
+    elif cmd == "reject":
+        res = review.reject_run(root, args.run_id)
+        print(f"run #{args.run_id} rolled back: {len(res['reverted'])} files restored")
+        for rel in res["conflicts"]:
+            print(f"  [kept, edited since the run] {rel}")
+    elif cmd == "rule":
+        if args.rule_command == "add":
+            print(f"rule {jobs.add_rule(root, args.text)} added")
+        elif args.rule_command == "list":
+            rules = jobs.list_rules(root)
+            print("\n".join(f"{i}. {r}" for i, r in enumerate(rules, 1)) if rules else "no rules")
+        else:
+            print(f"removed: {jobs.remove_rule(root, args.number)}")
+    elif cmd == "snapshots":
+        snaps = store.list_snapshots(root)
+        print("\n".join(f"{s['id']}  {len(s['files']):>5} files  {s['label']}" for s in snaps) if snaps else "no snapshots")
+    elif cmd == "restore":
+        res = store.restore_snapshot(root, args.snapshot_id, clean=args.clean)
+        print(f"restored: {len(res['restored'])} files, unchanged: {res['unchanged']}")
+        print(f"safety snapshot before restore: {res['safety_snapshot']}")
+        for rel in res["cleaned"]:
+            print(f"  [deleted] {rel}")
+        if res["new_since_snapshot"]:
+            print("files added after the snapshot (not deleted; use --clean):")
+            for rel in res["new_since_snapshot"]:
+                print(f"  {rel}")
+    elif cmd == "prune":
+        res = store.prune_snapshots(root, args.keep, protect=review.protected_snapshots(root))
+        print(f"kept: {res['kept']}, removed snapshots: {res['removed_snapshots']}, removed blobs: {res['removed_blobs']}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
+    args = build_parser().parse_args(argv)
+    if args.command == "statusline":
+        return quota.statusline(sys.stdin.read(), quiet=args.quiet)
+    root = args.root.resolve() if args.root else store.find_root(Path.cwd())
+    try:
+        return _dispatch(root, args)
+    except NightshiftError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
