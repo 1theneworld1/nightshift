@@ -252,7 +252,7 @@ class RunTests(ShiftTestCase):
         job = jobs.add_job(self.root, "x", agent=["definitely-not-a-real-binary-xyz", "{prompt}"])
         res = runner.run_due(self.root)[0]
         self.assertEqual(res["run"]["status"], "failed")
-        self.assertIn("could not be started", res["run"]["reason"])
+        self.assertIn("could not start", res["run"]["reason"])
         self.assertEqual(self.read("a.txt"), "orig")
 
     def test_agent_receives_task_rules_scope_and_unattended_marker(self):

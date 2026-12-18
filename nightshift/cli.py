@@ -4,7 +4,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import __version__, jobs, quota, review, runner, store
+from . import __version__, jobs, quota, recipes, review, runner, store
 from .store import NightshiftError
 
 
@@ -37,8 +37,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=__version__)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_add = sub.add_parser("add", help="queue a task")
-    p_add.add_argument("task")
+    p_add = sub.add_parser("add", help="queue a task (or a ready-made recipe)")
+    p_add.add_argument("task", nargs="?", default=None, help="what the agent should do (with --recipe: extra instructions)")
+    p_add.add_argument("--recipe", default=None, metavar="NAME", help="start from a ready-made task, see `nightshift recipes`")
     p_add.add_argument("--scope", action="append", default=[], metavar="GLOB", help="the agent may only change files matching this (repeatable); other changes are reverted automatically")
     p_add.add_argument("--deny", action="append", default=[], metavar="GLOB", help="files the agent must never change (repeatable); .env, *.pem, *.key and ssh keys are always denied")
     p_add.add_argument("--agent", default=None, help="agent command; {prompt} is replaced by the task (default: $NIGHTSHIFT_AGENT or `claude -p --permission-mode acceptEdits {prompt}`)")
@@ -47,7 +48,10 @@ def build_parser() -> argparse.ArgumentParser:
     when.add_argument("--daily", metavar="HH:MM", help="run every day at HH:MM (local time)")
     when.add_argument("--every", metavar="DURATION", help="run now, then every 30m / 6h / 1d")
     p_add.add_argument("--max-minutes", type=float, default=30.0, help="kill the agent after this long (default 30)")
-    p_add.add_argument("--keep-on-fail", action="store_true", help="keep partial changes (for review) when the agent fails instead of rolling back")
+    p_add.add_argument("--keep-on-fail", action="store_true", help="keep partial changes (for review) when the agent or the verification fails instead of rolling back")
+    p_add.add_argument("--verify", default=None, metavar="CMD", help="command that must pass on the changes (e.g. \"python -m unittest\"); on failure everything is rolled back. Started without a shell")
+    p_add.add_argument("--verify-minutes", type=float, default=10.0, help="kill the verification after this long (default 10)")
+    p_add.add_argument("--notify", default=None, metavar="CMD", help="command to run when a run finishes; {title} and {message} are replaced (default: $NIGHTSHIFT_NOTIFY)")
 
     sub.add_parser("list", help="list queued jobs")
     p_rm = sub.add_parser("rm", help="remove a job")
@@ -60,10 +64,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--ignore-quota", action="store_true", help="run even if the plan limits are high")
     p_run.add_argument("--dry-run", action="store_true", help="show what would run or be deferred")
 
+    sub.add_parser("recipes", help="list ready-made tasks for `add --recipe`")
+    sub.add_parser("status", help="activity view: what is running now, what waits, what is next")
+    p_stop = sub.add_parser("stop", help="stop the running agent now (its changes are rolled back)")
+    p_stop.add_argument("--run", type=int, default=None, help="run id (default: the running one)")
+
     p_brief = sub.add_parser("brief", help="what happened while you were away, what needs review")
     p_brief.add_argument("--peek", action="store_true", help="do not move the 'since last brief' marker")
     p_show = sub.add_parser("show", help="details of one run")
     p_show.add_argument("run_id", type=int)
+    p_diff = sub.add_parser("diff", help="unified diff of what a run changed")
+    p_diff.add_argument("run_id", type=int)
+    p_diff.add_argument("--context", type=int, default=3, help="lines of context (default 3)")
     p_app = sub.add_parser("approve", help="keep the changes of a run")
     p_app.add_argument("run_id", type=int)
     p_rej = sub.add_parser("reject", help="roll back exactly what a run changed (never overwrites newer edits)")
@@ -92,8 +104,15 @@ def build_parser() -> argparse.ArgumentParser:
 def _dispatch(root: Path, args: argparse.Namespace) -> int:
     cmd = args.command
     if cmd == "add":
-        job = jobs.add_job(root, args.task, scope=args.scope, deny=args.deny, agent=args.agent, at=args.at,
-                           daily=args.daily, every=args.every, max_minutes=args.max_minutes, keep_on_fail=args.keep_on_fail)
+        task, scope = args.task, args.scope
+        if args.recipe:
+            task = recipes.compose_task(args.recipe, args.task)
+            scope = args.scope or recipes.get(args.recipe)["scope"]
+        elif not task:
+            raise NightshiftError("give a task, or --recipe NAME (see `nightshift recipes`)")
+        job = jobs.add_job(root, task, scope=scope, deny=args.deny, agent=args.agent, at=args.at,
+                           daily=args.daily, every=args.every, max_minutes=args.max_minutes, keep_on_fail=args.keep_on_fail,
+                           verify=args.verify, verify_minutes=args.verify_minutes, notify=args.notify, recipe=args.recipe)
         print(f"job #{job['id']} queued")
         print(jobs.describe_job(job))
     elif cmd == "list":
@@ -120,6 +139,18 @@ def _dispatch(root: Path, args: argparse.Namespace) -> int:
         print(review.brief(root, peek=args.peek))
     elif cmd == "show":
         print(review.show_run(root, args.run_id))
+    elif cmd == "diff":
+        print(review.diff_text(root, args.run_id, args.context))
+    elif cmd == "recipes":
+        for name in recipes.names():
+            r = recipes.get(name)
+            print(f"{name:<15} {r['summary']}")
+            print(f"{'':<15} default scope: {', '.join(r['scope']) if r['scope'] else '(none: pass --scope)'}")
+    elif cmd == "status":
+        print(review.status_text(root))
+    elif cmd == "stop":
+        ids = runner.stop(root, args.run)
+        print("stopping run " + ", ".join(f"#{i}" for i in ids) + "; it will be rolled back in a moment")
     elif cmd == "approve":
         print(f"run #{review.approve_run(root, args.run_id)['id']} approved: changes kept")
     elif cmd == "reject":

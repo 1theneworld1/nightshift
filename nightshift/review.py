@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import quota, state, store
+from . import diffs, quota, risk, state, store
 from .store import NightshiftError
 from .util import fmt_dur, fmt_time, short
 
@@ -60,6 +60,65 @@ def run_line(run: dict) -> str:
     return head
 
 
+def summary(run: dict) -> str:
+    """A short human summary of a finished run, used in notifications."""
+    parts = []
+    if run["changes"]:
+        parts.append(f"{len(run['changes'])} files changed")
+    if run.get("risk"):
+        parts.append(f"risk {run['risk']['level']}")
+    if run.get("verify"):
+        parts.append(f"verify {run['verify']['result']}")
+    if run["reason"]:
+        parts.append(run["reason"])
+    return ", ".join(parts) or run["status"]
+
+
+def risk_line(run: dict) -> str | None:
+    r, st = run.get("risk"), run.get("stat")
+    if not r:
+        return None
+    bits = [f"risk {r['level']}"]
+    if st:
+        bits.append(f"+{st['added']} -{st['removed']} lines in {st['files']} files")
+    v = run.get("verify")
+    if v:
+        bits.append(f"verify {v['result']}" + (f" ({v['side_effects_reverted']} stray files removed)" if v.get("side_effects_reverted") else ""))
+    text = " | ".join(bits)
+    return text + (f"  [{'; '.join(r['reasons'])}]" if r["reasons"] else "")
+
+
+def diff_text(root: Path, run_id: int, context: int = 3) -> str:
+    run = state.get(state.load(root)["runs"], run_id, "run")
+    if not run["changes"]:
+        raise NightshiftError(f"run #{run_id} has no changes to show")
+    return diffs.format_text(diffs.run_diff(Path(root), run, context))
+
+
+def status_text(root: Path, now: float | None = None) -> str:
+    """The activity view: what is running right now, what waits, what is next."""
+    now = time.time() if now is None else now
+    data = state.load(root)
+    out = [f"NIGHTSHIFT STATUS  {fmt_time(now)}", "", f"Quota: {quota.quota_summary(now)}", ""]
+    running = [r for r in data["runs"] if r["status"] == "running"]
+    active = (store.data_dir(root) / "run.lock").is_file()
+    if running:
+        out.append("Running now:" if active else "Marked running, but no runner is active (stale):")
+        for r in running:
+            out.append(f"  #{r['id']} job {r['job_id']} for {fmt_dur(now - r['started'])} (pid {r.get('pid') or '?'}) - {short(r['task'], 60)}")
+        if active:
+            out.append("  stop it with: nightshift stop")
+    else:
+        out.append("Running now: nothing")
+    pending = [r for r in data["runs"] if r["review"] == "pending"]
+    out.append(f"Awaiting review: {len(pending)}" + ("  (nightshift brief)" if pending else ""))
+    upcoming = sorted((j for j in data["jobs"] if j["enabled"]), key=lambda j: (j["next_run"] or 0, j["id"]))
+    for j in upcoming[:5]:
+        note = f"deferred: {j['deferred']}" if j.get("deferred") else f"next {fmt_time(j['next_run'])}"
+        out.append(f"  job #{j['id']} {note} - {short(j['task'], 60)}")
+    return "\n".join(out)
+
+
 def show_run(root: Path, run_id: int) -> str:
     run = state.get(state.load(root)["runs"], run_id, "run")
     out = [run_line(run), f"  started: {fmt_time(run['started'])}   review: {run['review'] or '-'}"]
@@ -86,11 +145,14 @@ def brief(root: Path, peek: bool = False, now: float | None = None) -> str:
     out = [f"NIGHTSHIFT BRIEF  {fmt_time(now)}", "", f"Quota: {quota.quota_summary(now)}"]
     pending = [r for r in data["runs"] if r["review"] == "pending"]
     out += ["", f"Awaiting your review ({len(pending)}):"]
-    for run in pending:
+    for run in sorted(pending, key=lambda r: (risk.rank(r), r["id"])):
         out.append("  " + run_line(run))
+        rl = risk_line(run)
+        if rl:
+            out.append("      " + rl)
         if run["violations"]:
             out.append(f"      ! {len(run['violations'])} out-of-scope change(s) were blocked")
-        out.append(f"      keep: nightshift approve {run['id']}   undo: nightshift reject {run['id']}   details: nightshift show {run['id']}")
+        out.append(f"      keep: nightshift approve {run['id']}   undo: nightshift reject {run['id']}   diff: nightshift diff {run['id']}")
     if not pending:
         out.append("  nothing")
     recent = [r for r in data["runs"] if r["review"] != "pending" and (r["finished"] or 0) >= since and r["status"] != "running"]

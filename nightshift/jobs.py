@@ -19,6 +19,10 @@ def add_job(
     every: str | None = None,
     max_minutes: float = 30.0,
     keep_on_fail: bool = False,
+    verify: str | list[str] | None = None,
+    verify_minutes: float = 10.0,
+    notify: str | list[str] | None = None,
+    recipe: str | None = None,
     now: float | None = None,
 ) -> dict:
     task = (task or "").strip()
@@ -26,8 +30,8 @@ def add_job(
         raise NightshiftError("task cannot be empty")
     if sum(x is not None for x in (at, daily, every)) > 1:
         raise NightshiftError("use only one of --at, --daily, --every")
-    if max_minutes <= 0:
-        raise NightshiftError("--max-minutes must be positive")
+    if max_minutes <= 0 or verify_minutes <= 0:
+        raise NightshiftError("--max-minutes and --verify-minutes must be positive")
     now = time.time() if now is None else now
     kind, clock, every_seconds, next_run = "once", None, None, now
     if at is not None:
@@ -44,6 +48,7 @@ def add_job(
             "id": data["next_job"], "task": task, "scope": list(scope or []), "deny": list(deny or []),
             "agent": agent, "kind": kind, "clock": clock, "every_seconds": every_seconds,
             "next_run": next_run, "enabled": True, "max_minutes": max_minutes, "keep_on_fail": keep_on_fail,
+            "verify": verify, "verify_minutes": verify_minutes, "notify": notify, "recipe": recipe,
             "created": now, "deferred": None, "last_run": None,
         }
         data["next_job"] += 1
@@ -83,6 +88,10 @@ def describe_job(job: dict) -> str:
     status = "active" if job["enabled"] else "done"
     extra = f" | scope: {', '.join(job['scope'])}" if job["scope"] else ""
     extra += f" | deny: {', '.join(job['deny'])}" if job["deny"] else ""
+    if job.get("verify"):
+        extra += f" | verify: {job['verify'] if isinstance(job['verify'], str) else ' '.join(job['verify'])}"
+    if job.get("recipe"):
+        extra += f" | recipe: {job['recipe']}"
     nxt = f" | next: {fmt_time(job['next_run'])}" if job["enabled"] else ""
     deferred = f" | deferred: {job['deferred']}" if job.get("deferred") else ""
     return f"#{job['id']} [{status}] {sched}{nxt}{extra}{deferred}\n      {short(job['task'], 100)}"

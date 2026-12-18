@@ -1,22 +1,21 @@
-"""Runs due jobs: snapshot, run the agent, enforce scope, roll back failures, hold changes for review."""
+"""Runs due jobs: snapshot, run the agent, enforce scope, verify, roll back failures, hold changes for review."""
 from __future__ import annotations
 
 import os
-import shlex
 import shutil
 import signal
 import subprocess
 import time
 from pathlib import Path
 
-from . import jobs, quota, scope, state, store
+from . import diffs, jobs, notify, quota, risk, scope, state, store
 from .store import NightshiftError
-from .util import fmt_dur
+from .util import fmt_dur, split_command
 
 DEFAULT_AGENT = "claude -p --permission-mode acceptEdits {prompt}"
 
 
-# --------------------------------------------------------------------------- the agent process
+# --------------------------------------------------------------------------- prompt and argv
 
 def build_prompt(root: Path, job: dict) -> str:
     lines = [
@@ -37,35 +36,34 @@ def build_prompt(root: Path, job: dict) -> str:
         lines += ["", "You may ONLY modify files matching: " + ", ".join(job["scope"])]
     never = [*scope.DEFAULT_DENY, *job["deny"]]
     lines += ["", "Never modify: " + ", ".join(never) + ". Changes outside the allowed scope are reverted automatically."]
+    if job.get("verify"):
+        shown = job["verify"] if isinstance(job["verify"], str) else " ".join(job["verify"])
+        lines += ["", f"After your changes this command must pass, otherwise everything is rolled back: {shown}"]
     lines += ["", "The user reviews every change afterwards. Finish with a short plain-language summary of what you changed and why."]
     return "\n".join(lines)
 
 
 def split_agent(agent: str | list[str] | None, prompt: str) -> list[str]:
     """Build the argv for the agent. No shell is involved, so the task text can never inject commands."""
-    spec = agent or os.environ.get("NIGHTSHIFT_AGENT") or DEFAULT_AGENT
-    if isinstance(spec, list):
-        tokens = [str(t) for t in spec]
-    else:
-        try:
-            tokens = shlex.split(spec, posix=os.name != "nt")
-        except ValueError as exc:
-            raise NightshiftError(f"cannot parse agent command: {exc}") from exc
-        if os.name == "nt":
-            tokens = [t[1:-1] if len(t) >= 2 and t[0] == t[-1] and t[0] in "\"'" else t for t in tokens]
-    if not tokens:
-        raise NightshiftError("agent command is empty")
+    tokens = split_command(agent or os.environ.get("NIGHTSHIFT_AGENT") or DEFAULT_AGENT)
     if any("{prompt}" in t for t in tokens):
         return [t.replace("{prompt}", prompt) for t in tokens]
     return [*tokens, prompt]
 
 
+# --------------------------------------------------------------------------- processes
+
+def kill_pid_tree(pid: int) -> None:
+    """Kill a process and its children (the agent is started in its own process group / session)."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, timeout=15)
+    else:
+        os.killpg(pid, signal.SIGKILL)
+
+
 def _kill_tree(proc: subprocess.Popen) -> None:
     try:
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=15)
-        else:
-            os.killpg(proc.pid, signal.SIGKILL)
+        kill_pid_tree(proc.pid)
     except (OSError, subprocess.SubprocessError):
         try:
             proc.kill()
@@ -73,18 +71,24 @@ def _kill_tree(proc: subprocess.Popen) -> None:
             pass
 
 
-def _run_agent(argv: list[str], root: Path, timeout: float) -> tuple[int | None, str, bool, bool]:
-    """Returns (exit_code, output, timed_out, interrupted). The whole process tree is killed on timeout/Ctrl-C."""
+def stop_flag(root: Path, run_id: int) -> Path:
+    return store.data_dir(root) / f"stop-{run_id}"
+
+
+def _run_proc(argv: list[str], root: Path, timeout: float, env_extra: dict | None = None, on_start=None, flag: Path | None = None) -> dict:
+    """Run a process without a shell. The whole process tree is killed on timeout, Ctrl-C or `nightshift stop`."""
     exe = shutil.which(argv[0]) or argv[0]
     kwargs: dict = {"start_new_session": True} if os.name != "nt" else {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
-    env = {**os.environ, "NIGHTSHIFT": "1"}
+    env = {**os.environ, "NIGHTSHIFT": "1", **(env_extra or {})}
     try:
         proc = subprocess.Popen(
             [exe, *argv[1:]], cwd=root, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, **kwargs,
         )
     except OSError as exc:
-        raise NightshiftError(f"agent could not be started: {argv[0]} ({exc})") from exc
+        raise NightshiftError(f"could not start {argv[0]}: {exc}") from exc
+    if on_start:
+        on_start(proc.pid)
     timed_out = interrupted = False
     out = b""
     try:
@@ -99,10 +103,73 @@ def _run_agent(argv: list[str], root: Path, timeout: float) -> tuple[int | None,
             out, _ = proc.communicate(timeout=10)
         except (subprocess.TimeoutExpired, KeyboardInterrupt):
             out = b""
-    return proc.returncode, (out or b"").decode("utf-8", errors="replace"), timed_out, interrupted
+    stopped = bool(flag and flag.exists())
+    if flag:
+        flag.unlink(missing_ok=True)
+    return {
+        "code": proc.returncode, "output": (out or b"").decode("utf-8", errors="replace"),
+        "timed_out": timed_out, "interrupted": interrupted, "stopped": stopped and not timed_out,
+    }
+
+
+def stop(root: Path, run_id: int | None = None) -> list[int]:
+    """Stop the running agent (and its children). The run is then rolled back like a failed one. Returns the run ids."""
+    root = Path(root)
+    runs = [r for r in state.load(root)["runs"] if r["status"] == "running" and r.get("pid") and (run_id is None or r["id"] == run_id)]
+    if not runs:
+        raise NightshiftError("no running run to stop" if run_id is None else f"run #{run_id} is not running")
+    if not (store.data_dir(root) / "run.lock").is_file():
+        raise NightshiftError("no active runner: the run marked as running is stale (the next `nightshift run` cleans it up)")
+    stopped = []
+    for run in runs:
+        flag = stop_flag(root, run["id"])
+        flag.write_text("stop", encoding="utf-8")
+        try:
+            kill_pid_tree(run["pid"])
+        except (OSError, subprocess.SubprocessError) as exc:
+            flag.unlink(missing_ok=True)
+            raise NightshiftError(f"could not stop process {run['pid']}: {exc}") from exc
+        stopped.append(run["id"])
+    return stopped
+
+
+# --------------------------------------------------------------------------- verification
+
+def _verify(root: Path, job: dict, run: dict) -> None:
+    """Run the job's verify command on the state that would be kept. It must be read-only: files it creates are removed again."""
+    spec = job["verify"]
+    shown = spec if isinstance(spec, str) else " ".join(spec)
+    entry = {"command": shown, "result": "error", "exit_code": None, "log": None, "side_effects_reverted": 0, "duration": 0}
+    run["verify"] = entry
+    started = time.time()
+    clean = store.take_snapshot(root, label=f"job {job['id']} run {run['id']} (before verify)")
+    try:
+        res = _run_proc(split_command(spec), root, job["verify_minutes"] * 60, env_extra={"NIGHTSHIFT_VERIFY": "1"})
+    except NightshiftError as exc:
+        entry["error"] = str(exc)
+        return
+    log = store.ensure_layout(root) / "logs" / f"run-{run['id']}.verify.log"
+    log.write_text(res["output"], encoding="utf-8")
+    entry["log"] = str(log)
+    entry["exit_code"] = res["code"]
+    entry["result"] = "timeout" if res["timed_out"] else "passed" if res["code"] == 0 else "failed"
+    after = store.take_snapshot(root, label=f"job {job['id']} run {run['id']} (after verify)")
+    extra = store.diff_files(clean["files"], after["files"])
+    if extra:
+        entry["side_effects_reverted"] = len(store.revert_changes(root, extra)["reverted"])
+    entry["duration"] = time.time() - started
 
 
 # --------------------------------------------------------------------------- one run
+
+def _set_pid(root: Path, run_id: int, pid: int) -> None:
+    def fn(data: dict) -> None:
+        for run in data["runs"]:
+            if run["id"] == run_id:
+                run["pid"] = pid
+
+    state.update(root, fn)
+
 
 def _execute(root: Path, job: dict, run: dict) -> None:
     prompt = build_prompt(root, job)
@@ -110,15 +177,15 @@ def _execute(root: Path, job: dict, run: dict) -> None:
     pre = store.take_snapshot(root, label=f"job {job['id']} run {run['id']} (before)")
     run["pre_snapshot"] = pre["id"]
     started = time.time()
-    code, output, timed_out, interrupted = _run_agent(argv, root, job["max_minutes"] * 60)
-    run["exit_code"] = code
+    res = _run_proc(argv, root, job["max_minutes"] * 60, on_start=lambda pid: _set_pid(root, run["id"], pid), flag=stop_flag(root, run["id"]))
+    run["exit_code"] = res["code"]
     log = store.ensure_layout(root) / "logs" / f"run-{run['id']}.log"
-    log.write_text(output, encoding="utf-8")
+    log.write_text(res["output"], encoding="utf-8")
     run["log"] = str(log)
     post = store.take_snapshot(root, label=f"job {job['id']} run {run['id']} (after)")
     run["post_snapshot"] = post["id"]
     changes = store.diff_files(pre["files"], post["files"])
-    failed = timed_out or interrupted or code != 0
+    failed = res["timed_out"] or res["interrupted"] or res["stopped"] or res["code"] != 0
     run["violations"] = [rel for rel in changes if not scope.is_allowed(rel, job["scope"], job["deny"])]
     to_revert = list(changes) if failed and not job["keep_on_fail"] else run["violations"]
     outcome = store.revert_changes(root, changes, only=to_revert) if to_revert else {"reverted": [], "conflicts": []}
@@ -126,14 +193,32 @@ def _execute(root: Path, job: dict, run: dict) -> None:
     run["reverted"] = outcome["reverted"]
     run["conflicts"] = outcome["conflicts"]
     run["changes"] = {rel: c for rel, c in changes.items() if rel not in reverted}
-    if timed_out:
+    verify_failed = False
+    if not failed and job.get("verify") and run["changes"]:
+        _verify(root, job, run)
+        verify_failed = run["verify"]["result"] != "passed"
+        if verify_failed and not job["keep_on_fail"]:
+            undo = store.revert_changes(root, run["changes"])
+            run["reverted"] = sorted(set(run["reverted"]) | set(undo["reverted"]))
+            run["conflicts"] = sorted(set(run["conflicts"]) | set(undo["conflicts"]))
+            run["changes"] = {rel: c for rel, c in run["changes"].items() if rel not in set(undo["reverted"])}
+    if res["timed_out"]:
         run["status"], run["reason"] = "timeout", f"timed out after {fmt_dur(job['max_minutes'] * 60)}"
-    elif interrupted:
+    elif res["stopped"]:
+        run["status"], run["reason"] = "stopped", "stopped by the user (nightshift stop)"
+    elif res["interrupted"]:
         run["status"], run["reason"] = "interrupted", "interrupted by the user"
-    elif code != 0:
-        run["status"], run["reason"] = "failed", f"agent exited with code {code}"
+    elif res["code"] != 0:
+        run["status"], run["reason"] = "failed", f"agent exited with code {res['code']}"
+    elif verify_failed:
+        v = run["verify"]
+        detail = v.get("error") or (f"exit {v['exit_code']}" if v["result"] == "failed" else v["result"])
+        run["status"], run["reason"] = "failed", f"verification {v['result']} ({detail}): {v['command']}"
     else:
         run["status"] = "review" if run["changes"] else "ok"
+    if run["changes"]:
+        run["stat"] = diffs.stat(diffs.run_diff(root, run))
+        run["risk"] = risk.assess(run, run["stat"])
     run["review"] = "pending" if run["changes"] else None
     run["duration"] = time.time() - started
 
@@ -148,6 +233,7 @@ def run_job(root: Path, job_id: int) -> dict:
             "id": d["next_run"], "job_id": job_id, "task": job["task"], "started": time.time(), "finished": None,
             "status": "running", "exit_code": None, "reason": "", "pre_snapshot": None, "post_snapshot": None,
             "changes": {}, "violations": [], "reverted": [], "conflicts": [], "review": None, "log": None, "duration": 0,
+            "pid": None, "verify": None, "stat": None, "risk": None, "notified": None,
         }
         d["next_run"] += 1
         d["runs"].append(run)
@@ -162,6 +248,8 @@ def run_job(root: Path, job_id: int) -> dict:
         if run["status"] == "running":
             run["status"], run["reason"] = "failed", run["reason"] or "runner crashed"
         run["finished"] = time.time()
+        run["pid"] = None
+        run["notified"] = notify.send(root, job, run)
 
         def finish(d: dict) -> None:
             d["runs"] = [run if r["id"] == run["id"] else r for r in d["runs"]]
@@ -182,7 +270,7 @@ def _reap_orphans(root: Path) -> None:
     def fn(data: dict) -> None:
         for run in data["runs"]:
             if run["status"] == "running":
-                run["status"], run["finished"] = "interrupted", time.time()
+                run["status"], run["finished"], run["pid"] = "interrupted", time.time(), None
                 run["reason"] = "the runner died mid-run; changes were NOT rolled back (compare with the 'before' snapshot)"
     state.update(root, fn)
 

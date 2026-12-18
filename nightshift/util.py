@@ -1,7 +1,9 @@
 """Small parsing and formatting helpers."""
 from __future__ import annotations
 
+import os
 import re
+import shlex
 import time
 from datetime import datetime, timedelta
 
@@ -54,3 +56,19 @@ def fmt_dur(seconds: float) -> str:
 def short(text: str, limit: int = 60) -> str:
     text = " ".join(text.split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def split_command(spec: str | list[str]) -> list[str]:
+    """Turn a command given as a string or a list into argv. No shell is involved, so nothing can be injected."""
+    if isinstance(spec, list):
+        tokens = [str(t) for t in spec]
+    else:
+        try:
+            tokens = shlex.split(spec, posix=os.name != "nt")
+        except ValueError as exc:
+            raise NightshiftError(f"cannot parse command {spec!r}: {exc}") from exc
+        if os.name == "nt":
+            tokens = [t[1:-1] if len(t) >= 2 and t[0] == t[-1] and t[0] in "\"'" else t for t in tokens]
+    if not tokens:
+        raise NightshiftError("command is empty")
+    return tokens
