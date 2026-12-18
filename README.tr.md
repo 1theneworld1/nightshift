@@ -1,12 +1,21 @@
 # nightshift
 
+**Sabah, güvenebileceğin değişikliklere 60 saniyede uyan.**
+
 English: [README.md](README.md)
 
-Kodlama ajanları için yerelde çalışan, plan limitlerine saygılı bir **gece vardiyası**. Görevleri kuyruğa alırsın, sen yokken gözetimsiz bir ajan çalışır, döndüğünde deterministik bir sabah özeti okursun. Hiçbir şey makinenden çıkmaz, arka plan işi plan limitlerine saygı duyar ve her değişiklik birebir geri alınabilir.
+nightshift, kodlama ajanları için yerelde çalışan bir **gece vardiyası**. Görevleri kuyruğa alırsın, sen uyurken gözetimsiz bir ajan çalışır, sabah her koşunun diff'i, risk seviyesi ve bağımsız doğrulama sonucuyla geldiği bir inceleme kuyruğu açarsın. İyi olanı onaylarsın, gerisini tek tıkla geri alırsın. Geri alma birebirdir: sonradan senin yaptığın düzenlemenin üstüne asla yazmaz.
 
-Claude Duet gibi proaktif arka plan ajanlarından esinlendi. nightshift Anthropic ile bağlantılı değildir ve onların yerine geçmez: **kod projeleri** için küçük, yerel bir araçtır ve o ajanlarda olmayan korumaları kendi dosyalarında sağlar.
+![nightshift paneli: riske göre sıralı inceleme kuyruğu, her koşunun diff'i, Onayla ve Geri al düğmeleri](docs/dashboard.png)
 
-Bulut servisi yok, veritabanı yok, sıfır bağımlılık, kendi LLM çağrısı yok (ajan, ayarladığın bir komuttur). Saf Python standart kütüphanesi, Python 3.10+.
+Her an açık arka plan asistanları geliyor (Claude Duet, ChatGPT Dots ve diğerleri). Bir ajanı gözetimsiz çalıştırmanın zor kısmı onu başlatmak değil, **sen bakmazken yaptığına güvenebilmektir**. nightshift yalnızca bu soruna odaklanan küçük, bilinçli olarak dar bir araçtır: **kod projeleri** için, kendi makinende.
+
+- **İncelenebilir**: gerçek diff'li, riske göre sıralı kuyruk (`nightshift serve` ya da `nightshift brief`); düşük riskliler başta, çoğu sabah bir dakika sürer.
+- **Doğrulanabilir**: `--verify "pytest -q"` ajandan *sonra*, tutacağın durumun üzerinde çalışır. Geçmeyen koşu sen görmeden geri alınır.
+- **Geri alınabilir**: her koşunun öncesi ve sonrası snapshot'ı vardır; `reject` koşunun değiştirdiğini birebir geri yükler.
+- **Sınırlı**: ajanın dışına çıkamayacağı yol kapsamı, süre sınırı, plan kotası kapısı, acil durdurma.
+
+Bulut servisi yok, veritabanı yok, sıfır bağımlılık, kendi LLM çağrısı yok: ajan, ayarladığın bir komuttur. nightshift'in kendisi ağ çağrısı yapmaz (ayarladığın ajan ne yapıyorsa onu yapar; Claude Code Anthropic API'sine bağlanır). Saf Python standart kütüphanesi, Python 3.10+. Anthropic ya da OpenAI ile bağlantılı değildir.
 
 ## Kurulum
 
@@ -14,35 +23,91 @@ Bulut servisi yok, veritabanı yok, sıfır bağımlılık, kendi LLM çağrıs�
 pip install git+https://github.com/1theneworld1/nightshift
 ```
 
-## Hızlı başlangıç
+## Bir dakikada tur
 
 ```bash
 cd projen
 nightshift rule add "prisma/schema.prisma dosyasına ASLA dokunma"   # her ajan istemine eklenir
-nightshift add "calc.py için birim testleri ekle" --scope "src/**" --scope "tests/**" --daily 03:30
-nightshift add "TODO yorumlarını issues.md'ye ayıkla" --scope issues.md --every 6h --max-minutes 20
-nightshift list
 
-nightshift run              # zamanı gelenleri bir kez çalıştırır (cron / Görev Zamanlayıcı'ya koy)
-nightshift run --watch      # ya da 60 sn'de bir kontrol eder
+# hazır bir tarif, test takımınla doğrulanır, her gece 03:30
+nightshift add --recipe tests --verify "pytest -q" --daily 03:30
 
-nightshift brief            # sabah özeti
-nightshift show 3           # tek koşu: değişen dosyalar, log, engellenenler
-nightshift approve 3        # değişiklikleri koru
-nightshift reject 3         # 3 numaralı koşunun yaptığını birebir geri al
+# ya da kendi görevin, yalnızca ihtiyaç duyduğu yollarla sınırlı
+nightshift add "calc.py için birim testleri ekle" --scope "src/**" --scope "tests/**" --verify "pytest -q"
+
+nightshift run --watch      # ya da cron / Görev Zamanlayıcı'dan `nightshift run`
+
+# sabah
+nightshift serve --open     # panel (yalnızca yerel)
+nightshift brief            # aynısı terminalde
+nightshift diff 3           # 3 numaralı koşunun tam olarak değiştirdiği
+nightshift approve 3        # koru
+nightshift reject 3         # tam olarak onu geri al
+nightshift stop             # çalışan bir şey ters mi görünüyor? hemen durdur, geri alınır
 ```
 
-## Seni nasıl korur
+Gerçek bir özet (sahte ajanla üç koşusu olan bir demo proje; çıktı İngilizcedir):
 
-| Koruma | Ne yapar |
+```
+NIGHTSHIFT BRIEF  2026-12-18 13:40
+
+Quota: 5h 23% (resets in 2h13m) | 7d 41% (resets in 71h59m)
+
+Awaiting your review (3):
+  #1 job 1 [review] Add edge-case tests for invoices.money -> 1 files changed (0 modified, 1 added, 0 deleted) (0s)
+      risk low | +13 -0 lines in 1 files | verify passed
+      keep: nightshift approve 1   undo: nightshift reject 1   diff: nightshift diff 1
+  #2 job 2 [review] Keep the README in sync with the code -> 1 files changed (1 modified, 0 added, 0 deleted) (0s)
+      risk low | +6 -0 lines in 1 files  [not verified]
+      keep: nightshift approve 2   undo: nightshift reject 2   diff: nightshift diff 2
+  #3 job 3 [review] Remove dead code (verified unused) -> 2 files changed (1 modified, 0 added, 1 deleted) (0s)
+      risk medium | +1 -4 lines in 2 files  [not verified; deletes 1 file(s); touches package.json]
+      keep: nightshift approve 3   undo: nightshift reject 3   diff: nightshift diff 3
+...
+```
+
+## Panel
+
+`nightshift serve [--port N] [--open]` `127.0.0.1` üzerinde bir panel başlatır: riske göre (düşük riskli önce) sıralı inceleme kuyruğu, açılır kapanır diff'ler, kota, şu an çalışan ve sıradaki işler, Onayla / Geri al / Durdur düğmeleri. Düz Python `http.server`; npm yok, derleme adımı yok.
+
+Dosyalarını değiştirebildiği için katıdır:
+
+- yalnızca loopback'te dinler; her URL rastgele gizli bir token içerir (başlatırken yazdırılır);
+- `Host` başlığı panelin portuyla loopback olmak zorundadır (DNS rebinding'e karşı);
+- değişiklikler yalnızca `POST` ile, özel bir başlık ve aynı kaynaktan `Origin` ile yapılır (yabancı bir web sayfası gönderemez);
+- koşu başına nonce'lu sıkı `Content-Security-Policy`; dinamik her şey HTML-escape edilir (adı `<script>` olan bir görev ya da dosya gösterilir, çalıştırılmaz).
+
+## Güveni nasıl kazanır
+
+| Katman | Ne yapar |
 | --- | --- |
-| **Kota kapısı** | Her işten önce plan kullanımına bakar; 5 saatlik pencere %60'ı ya da haftalık pencere %80'i geçmişse işi erteler (`NIGHTSHIFT_5H_MAX`, `NIGHTSHIFT_7D_MAX` ya da `--ignore-quota`). Kullanım penceresi sıfırlanana kadar yalnızca artar; bu yüzden sıfırlanma zamanı gelecekteyse eski bir okuma bile geçerlidir. Bilinmeyen sayı asla engellemez. |
-| **Kapsam** | `--scope` ajanın değiştirebileceği tek yolları, `--deny` dokunamayacağı yolları belirler. `.env*` (`.env.example` hariç), `*.pem`, `*.key` ve ssh anahtarları her zaman yasaktır. Kapsam dışı her değişiklik otomatik geri alınır ve özette "engellendi" diye görünür. |
-| **Onay kapısı** | Başarılı değişiklikler çalışma klasöründe kalır ve "onay bekliyor" diye işaretlenir. Tekrarlayan iş, önceki koşusu onaylanmadan ya da reddedilmeden yeniden başlamaz. |
-| **Birebir geri alma** | Her koşunun öncesi ve sonrası snapshot'ı vardır. `reject` yalnızca hâlâ koşunun içeriğini taşıyan dosyaları geri alır; sonradan senin yaptığın düzenlemelerin üstüne asla yazmaz (onlar "conflict" diye raporlanır). |
-| **Hatalar** | Başarısız ya da zaman aşımına uğrayan koşu otomatik geri alınır ama yarım işi "sonra" snapshot'ında saklanır (`nightshift restore <id>`). `--keep-on-fail` onu incelemen için klasörde bırakır. |
-| **Sınırlı** | `--max-minutes` (varsayılan 30) ajanı ve alt işlemlerini öldürür. Aynı anda tek koşucu (kilit dosyası); çöken koşucunun "running" bıraktığı koşu "interrupted" olarak işaretlenir. |
-| **Kabuk enjeksiyonu yok** | Ajan komutu argümanlara bölünür ve kabuk olmadan başlatılır; görev metni komut enjekte edemez. |
+| **Doğrulama kapısı** | `--verify KOMUT` tutulacak durumda çalışır. Başarısız olması, zaman aşımı ya da başlayamaması tam geri alma demektir (`--keep-on-fail` onu *yüksek risk* olarak incelemen için bırakır). Komut salt okunur olmalıdır: oluşturduğu dosyalar tekrar silinir. Ajan hiçbir şey değiştirmediyse atlanır. |
+| **Risk sınıflama** | Her koşu deterministik kurallarla (LLM yok) düşük / orta / yüksek derecelendirilir: silmeler, dosya ve satır sayısı, doğrulama sonucu, kapsam dışı denemeler, hassas yollar (CI iş akışları, lock dosyaları ve manifestler, migration'lar, Dockerfile'lar, SQL/Terraform), geri alınamayan dosyalar. Nedenler listelenir. "Doğrulanmadı" gösterilir ama seviyeyi yükseltmez. |
+| **Kapsam** | `--scope` ajanın değiştirebileceği tek yolları, `--deny` dokunamayacağı yolları belirler. `.env*` (`.env.example` hariç), `*.pem`, `*.key` ve ssh anahtarları her zaman yasaktır. Dışındaki her şey otomatik geri alınır ve "engellendi" diye görünür. |
+| **Onay kapısı** | Başarılı değişiklikler çalışma klasöründe "onay bekliyor" diye kalır. Tekrarlayan iş, önceki koşusu onaylanmadan ya da reddedilmeden yeniden başlamaz. |
+| **Birebir geri alma** | `reject` yalnızca hâlâ koşunun içeriğini taşıyan dosyaları geri alır; sonradan yaptığın düzenlemelerin üstüne asla yazmaz (onlar "conflict" diye raporlanır). |
+| **Kota kapısı** | 5 saatlik pencere %60'ı ya da haftalık pencere %80'i geçmişse iş ertelenir (`NIGHTSHIFT_5H_MAX`, `NIGHTSHIFT_7D_MAX` ya da `--ignore-quota`). Bilinmeyen sayı asla engellemez. |
+| **Acil durdurma** | `nightshift stop` (ya da panel) ajanı ve alt işlemlerini öldürür, koşuyu geri alır. |
+| **Sınırlı** | `--max-minutes` (varsayılan 30) ajanın tüm süreç ağacını öldürür. Aynı anda tek koşucu; çöken koşucunun "running" bıraktığı koşu "interrupted" olarak işaretlenir. |
+| **Hatalar** | Başarısız ya da zaman aşımına uğrayan koşu geri alınır ama yarım işi "sonra" snapshot'ında saklanır (`nightshift restore <id>`). |
+| **Kabuk enjeksiyonu yok** | Ajan, verify ve notify komutları argümanlara bölünür ve kabuk olmadan başlatılır; görev metni komut enjekte edemez. |
+
+## Tarifler
+
+`nightshift recipes` yalnızca dosya düzenleyen ve güvenli varsayılan kapsamı olan hazır görevleri listeler. `nightshift add --recipe AD [ek talimat]`; `--scope` varsayılan kapsamın yerine geçer.
+
+| Tarif | Ajandan ne ister |
+| --- | --- |
+| `tests` | en az test edilmiş kod için eksik birim testlerini yaz |
+| `docs-sync` | koda artık uymayan README ve dokümanları düzelt |
+| `todo-triage` | TODO/FIXME yorumlarını öncelik sıralı `TODO_TRIAGE.md` dosyasında topla |
+| `dead-code` | kullanılmayan kodu kanıtıyla `DEAD_CODE.md` dosyasında raporla (hiçbir şey silmez) |
+| `docstrings` | eksik docstring ve tip ipuçlarını ekle, davranış değişmesin |
+| `refactor-small` | davranışı değiştirmeden tek bir küçük okunabilirlik refactor'ı yap |
+
+## Bildirimler
+
+`--notify KOMUT` (ya da `NIGHTSHIFT_NOTIFY`), bir koşu sana ihtiyaç duyduğunda (değişiklik yapmayan sessiz koşu dışındaki her durumda) komutu çalıştırır. `{title}` ve `{message}` değiştirilir; yer tutucu yoksa mesaj son argüman olarak eklenir. Örnek: `--notify 'notify-send {title} {message}'` (her komut olur: masaüstü bildirimi, sohbetine gönderen bir betik). Değerler tek argüman olarak geçer, kabuktan geçmez.
 
 ## Plan limitleri: kota kapısını bağlama
 
@@ -52,7 +117,7 @@ Claude Code, statusline komutuna 5 saatlik ve haftalık kullanımını içeren b
 { "statusLine": { "type": "command", "command": "nightshift statusline", "refreshInterval": 30 } }
 ```
 
-Zaten bir statusline'ın varsa kendi betiğinde önce `nightshift statusline --quiet` çalıştır (yalnızca kaydeder, bir şey basmaz). Kayıtlı sayı yoksa kapı hiçbir zaman engellemez. Sayılar yalnızca bir Claude Code terminal oturumu statusline'ı çizerken yazıldığı için gece son okuma eskidir; sıfırlanma zamanı hâlâ geçerliyse eski okumanın sayılmasının sebebi budur.
+Zaten bir statusline'ın varsa kendi betiğinde önce `nightshift statusline --quiet` çalıştır (yalnızca kaydeder, bir şey basmaz). Kayıtlı sayı yoksa kapı hiçbir zaman engellemez. Sayılar yalnızca bir Claude Code terminal oturumu statusline'ı çizerken yazıldığı için gece son okuma eskidir; kullanım penceresi sıfırlanana kadar yalnızca arttığından, sıfırlanma zamanı hâlâ gelecekteyse eski okuma da sayılır.
 
 ## Ajan
 
@@ -62,7 +127,7 @@ Varsayılan ajan headless Claude Code'dur:
 claude -p --permission-mode acceptEdits {prompt}
 ```
 
-Dosya düzenleyebilir ama gözetimsiz keyfi kabuk komutu çalıştıramaz. Başka bir aracı `--agent "aracim --task {prompt}"` ya da `NIGHTSHIFT_AGENT` ile kullan (`{prompt}` görev metni, kurallar ve kapsamla değişir; yer tutucu yoksa istem son argüman olarak eklenir). Ajan proje klasöründe, ortamında `NIGHTSHIFT=1` ile başlar.
+Dosya düzenleyebilir ama gözetimsiz keyfi kabuk komutu çalıştıramaz. Başka bir aracı `--agent "aracim --task {prompt}"` ya da `NIGHTSHIFT_AGENT` ile kullan (`{prompt}` görev metni, sabitlenmiş kurallar, kapsam ve verify komutuyla değişir; yer tutucu yoksa istem son argüman olarak eklenir). Ajan proje klasöründe, ortamında `NIGHTSHIFT=1` ile başlar.
 
 ## Zamanlama
 
@@ -76,15 +141,27 @@ ya da Görev Zamanlayıcı / launchd, ya da bir terminal veya tmux içinde `nigh
 
 ## Komutlar
 
-`add`, `list`, `rm`, `run`, `brief`, `show`, `approve`, `reject`, `rule add|list|rm`, `snapshots`, `restore ID [--clean]`, `prune [--keep N]` (onay bekleyen koşunun snapshot'larını asla silmez), `statusline [--quiet]`. Ayrıntı için `nightshift <komut> --help`.
+| Komut | Amaç |
+| --- | --- |
+| `add [GÖREV] [--recipe R] [--scope G] [--deny G] [--agent KOMUT] [--verify KOMUT] [--verify-minutes N] [--notify KOMUT] [--at\|--daily\|--every] [--max-minutes N] [--keep-on-fail]` | görev kuyruğa al |
+| `list`, `rm ID`, `recipes` | işleri göster ya da sil, tarifleri listele |
+| `run [--watch] [--interval S] [--job ID] [--ignore-quota] [--dry-run]` | zamanı gelen işleri çalıştır |
+| `status`, `stop [--run ID]` | şu an ne çalışıyor / bekliyor; çalışan ajanı durdur |
+| `serve [--port N] [--open]` | yerel web paneli |
+| `brief [--peek]`, `show ID`, `diff ID [--context N]` | sabah özeti, tek koşu, birleşik diff'i |
+| `approve ID`, `reject ID` | koşuyu koru ya da geri al |
+| `rule add\|list\|rm` | her isteme eklenen sabit kurallar |
+| `snapshots`, `restore ID [--clean]`, `prune [--keep N]` | snapshot yönetimi (prune onay bekleyen koşunun snapshot'larını asla silmez) |
+| `statusline [--quiet]` | Claude Code'dan plan kullanımını kaydet |
 
 Durum, projenin içindeki `.nightshift/` klasöründe tutulur; kendi `.gitignore` dosyana ekle. Ajan komutunu da sakladığı için yerel durum say: asla commit'leme ve güvenilmeyen bir kaynaktan gelen `.nightshift/` klasöründe `nightshift` çalıştırma.
 
 ## Sınırlar ve durum
 
 - Kapsam snapshot'larla aynıdır: `.git` geçmişi, `node_modules`, `build`, `dist`, 10 MB üstü dosyalar ve symlink'ler yok. Commit, push ve proje klasörü dışındaki her şey **geri alınmaz**.
-- Yalnızca dosya değişiklikleri geri alınabilir, gönderilmiş mesaj ya da çağrılmış API değil. Varsayılan ajan komutunun kabuk erişimi vermemesinin sebebi budur.
-- Linux'ta sahte ajanla test edildi (Python 3.11, 3.12 ve 3.13'te 60 birim ve CLI testi, mutasyonla doğrulanmış korumalar). **Henüz test edilmedi:** gerçek bir `claude -p` koşusu, Windows (süreç ağacını öldüren `taskkill` dahil) ve Python 3.10.
+- Yalnızca dosya değişiklikleri geri alınabilir, gönderilmiş mesaj ya da çağrılmış API değil. Varsayılan ajan komutunun kabuk erişimi vermemesinin ve `--verify` komutunun salt okunur bir kontrol olması gerektiğinin sebebi budur.
+- Geçen bir verify komutu, seçtiğin kontrollerin hâlâ geçtiğini gösterir; değişikliğin doğru olduğunu kanıtlamaz. Risk seviyeleri sezgiseldir, garanti değildir. Önemli olan her şeyin diff'ini oku.
+- Linux'ta sahte ajanla test edildi: Python 3.11, 3.12 ve 3.13'te 111 birim, CLI ve HTTP testi, korumalar için mutasyon kontrolleri; panel başsız Chromium'da tıklanarak denendi. **Henüz test edilmedi:** gerçek bir `claude -p` koşusu, Windows (süreç ağacını öldüren `taskkill` dahil), macOS ve Python 3.10.
 
 ## Geliştirme
 
