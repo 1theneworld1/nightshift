@@ -45,8 +45,9 @@ h2{font-size:13px;text-transform:uppercase;letter-spacing:.8px;color:var(--muted
 .badge{display:inline-block;border-radius:999px;padding:1px 9px;font-size:12px;font-weight:600;margin-right:6px;vertical-align:1px;white-space:nowrap}
 .low,.passed,.ok,.approved{background:var(--green-bg);color:var(--green)}.medium,.warn,.timeout,.stopped,.interrupted{background:var(--amber-bg);color:var(--amber)}
 .high,.failed,.error,.rejected{background:var(--red-bg);color:var(--red)}.review,.info{background:var(--blue-bg);color:var(--blue)}
+.says{margin:10px 0 0;color:var(--muted);font-size:13.5px;overflow-wrap:anywhere}.says strong{color:var(--text)}
 .chips{margin:8px 0 0;display:flex;gap:6px;flex-wrap:wrap}.chip{background:var(--code);border-radius:8px;padding:2px 9px;font-size:12.5px;color:var(--muted)}
-.chip.warn{background:var(--amber-bg);color:var(--amber)}
+.chip.warn{background:var(--amber-bg);color:var(--amber)}.chip.bad{background:var(--red-bg);color:var(--red)}
 button{font:inherit;font-weight:600;border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:9px;padding:6px 14px;cursor:pointer}
 button.go{background:var(--accent);border-color:var(--accent);color:#fff}button.bad{color:var(--red)}button:disabled{opacity:.5;cursor:wait}
 details{margin-top:12px}summary{cursor:pointer;color:var(--muted);font-size:13.5px;font-weight:600}
@@ -120,7 +121,7 @@ def _diff_html(file_diffs: list[dict], budget: list[int]) -> str:
     return "".join(parts)
 
 
-def _review_card(root: Path, run: dict, budget: list[int]) -> str:
+def _review_card(root: Path, run: dict, budget: list[int], can_commit: bool = False) -> str:
     r, st, v = run.get("risk") or {}, run.get("stat") or {}, run.get("verify")
     level = r.get("level", "unknown")
     meta = []
@@ -130,7 +131,8 @@ def _review_card(root: Path, run: dict, budget: list[int]) -> str:
         meta.append(_badge(f"verify {v['result']}", v["result"]))
     if run.get("duration"):
         meta.append(esc(fmt_dur(run["duration"])))
-    chips = "".join(f'<span class="chip{" warn" if level != "low" else ""}">{esc(why)}</span>' for why in r.get("reasons", []))
+    chip_class = {"high": " bad", "medium": " warn"}.get(level, "")
+    chips = "".join(f'<span class="chip{chip_class}">{esc(why)}</span>' for why in r.get("reasons", []))
     if run["violations"]:
         chips += f'<span class="chip warn">blocked out-of-scope: {esc(", ".join(run["violations"][:4]))}</span>'
     try:
@@ -138,13 +140,15 @@ def _review_card(root: Path, run: dict, budget: list[int]) -> str:
     except OSError:
         body = '<div class="note">diff unavailable</div>'
     rid = int(run["id"])
+    says = f'<p class="says"><strong>Agent:</strong> {esc(run["summary"])}</p>' if run.get("summary") else ""
+    commit_button = f'<button data-act="commit/{rid}" data-confirm="Commit exactly the files run #{rid} changed?">Commit</button> ' if can_commit else ""
     return (
         f'<article class="card" id="run-{rid}"><div class="row">'
         f'<div class="title">{_badge(level + " risk", level)}<strong>#{rid}</strong> {esc(short(run["task"], 90))}</div>'
-        f'<div><button class="go" data-act="approve/{rid}">Approve</button> '
+        f'<div><button class="go" data-act="approve/{rid}">Approve</button> {commit_button}'
         f'<button class="bad" data-act="reject/{rid}" data-confirm="Undo everything run #{rid} changed?">Undo</button></div></div>'
         f'<div class="meta">{" &middot; ".join(meta)}</div>'
-        f'<div class="chips">{chips}</div>'
+        f'<div class="chips">{chips}</div>{says}'
         f'<details{" open" if st and st.get("files", 9) <= 2 and level == "low" else ""}><summary>Changes ({len(run["changes"])} file(s))</summary>{body}</details>'
         f'</article>'
     )
@@ -168,9 +172,10 @@ def render_page(root: Path, nonce: str, now: float | None = None) -> str:
                   f'for {esc(fmt_dur(now - r["started"]))}</span>'
                   f'<button class="bad" data-act="stop" data-confirm="Stop the agent? Its changes will be rolled back.">Stop</button></div>')
 
-    review_html = "".join(_review_card(root, r, budget) for r in pending) or '<div class="empty">Nothing awaiting review. Sleep well.</div>'
+    can_commit = bool(pending) and store.git(root, "rev-parse", "--is-inside-work-tree") == "true"
+    review_html = "".join(_review_card(root, r, budget, can_commit) for r in pending) or '<div class="empty">Nothing awaiting review. Sleep well.</div>'
     rows = "".join(
-        f'<tr><td class="id">#{int(r["id"])}</td><td>{_badge(r["status"], r["status"])}{esc(short(r["task"], 80))}'
+        f'<tr><td class="id">#{int(r["id"])}</td><td>{_badge(*([r["review"]] * 2 if r["review"] in ("approved", "rejected") else [r["status"]] * 2))}{esc(short(r["task"], 80))}'
         f'<div class="meta">{esc(r["reason"] or review.summary(r))}</div></td></tr>'
         for r in recent
     )
@@ -289,11 +294,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self._json(403, {"error": "cross-origin request refused"})
             return
         root = self.server.root
-        m = re.match(r"^/(approve|reject)/(\d+)$", route)
+        m = re.match(r"^/(approve|reject|commit)/(\d+)$", route)
         try:
-            if m and m.group(1) == "approve":
-                run = review.approve_run(root, int(m.group(2)))
-                self._json(200, {"ok": True, "message": f"run #{run['id']} approved: changes kept"})
+            if m and m.group(1) in ("approve", "commit"):
+                run = review.approve_run(root, int(m.group(2)), commit=m.group(1) == "commit")
+                note = f" and committed as {run['commit']}" if run.get("commit") else ""
+                self._json(200, {"ok": True, "message": f"run #{run['id']} approved: changes kept{note}"})
             elif m:
                 res = review.reject_run(root, int(m.group(2)))
                 note = f" {len(res['conflicts'])} file(s) were edited since the run and were kept." if res["conflicts"] else ""

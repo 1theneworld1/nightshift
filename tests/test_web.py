@@ -187,7 +187,9 @@ class ActionTests(WebCase):
         self.assertEqual(state.load(self.root)["runs"][0]["review"], "approved")
         self.assertIn("[approved]", review.run_line(state.load(self.root)["runs"][0]))
         self.assertTrue((self.root / "src" / "new.py").exists())
-        self.assertIn("Nothing awaiting review", self.page())
+        page = self.page()
+        self.assertIn("Nothing awaiting review", page)
+        self.assertIn('<span class="badge approved">approved</span>improve things', page)  # reviewed runs show their review state
 
     def test_undo_rolls_back_and_never_overwrites_newer_edits(self):
         run = self.run_job("import pathlib; pathlib.Path('a.txt').write_text('agent'); pathlib.Path('b.txt').write_text('new')")

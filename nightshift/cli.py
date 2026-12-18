@@ -65,12 +65,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--dry-run", action="store_true", help="show what would run or be deferred")
 
     sub.add_parser("recipes", help="list ready-made tasks for `add --recipe`")
-    sub.add_parser("status", help="activity view: what is running now, what waits, what is next")
+    p_status_cmd = sub.add_parser("status", help="activity view: what is running now, what waits, what is next")
+    p_status_cmd.add_argument("--json", action="store_true", help="machine-readable output")
     p_stop = sub.add_parser("stop", help="stop the running agent now (its changes are rolled back)")
     p_stop.add_argument("--run", type=int, default=None, help="run id (default: the running one)")
 
     p_brief = sub.add_parser("brief", help="what happened while you were away, what needs review")
     p_brief.add_argument("--peek", action="store_true", help="do not move the 'since last brief' marker")
+    p_brief.add_argument("--json", action="store_true", help="machine-readable output")
     p_show = sub.add_parser("show", help="details of one run")
     p_show.add_argument("run_id", type=int)
     p_diff = sub.add_parser("diff", help="unified diff of what a run changed")
@@ -85,6 +87,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--open", action="store_true", help="open the dashboard in your browser")
     p_app = sub.add_parser("approve", help="keep the changes of a run")
     p_app.add_argument("run_id", type=int)
+    p_app.add_argument("--commit", action="store_true", help="also git-commit exactly the files this run changed")
+    p_app.add_argument("-m", "--message", default=None, help="commit message (default: built from the task, risk and the agent's summary)")
     p_rej = sub.add_parser("reject", help="roll back exactly what a run changed (never overwrites newer edits)")
     p_rej.add_argument("run_id", type=int)
 
@@ -189,7 +193,7 @@ def _dispatch(root: Path, args: argparse.Namespace) -> int:
         if _interrupted(results):
             return 130
     elif cmd == "brief":
-        print(review.brief(root, peek=args.peek))
+        print(review.brief_json(root, peek=args.peek) if args.json else review.brief(root, peek=args.peek))
     elif cmd == "show":
         print(review.show_run(root, args.run_id))
     elif cmd == "diff":
@@ -217,12 +221,13 @@ def _dispatch(root: Path, args: argparse.Namespace) -> int:
             print(f"{name:<15} {r['summary']}")
             print(f"{'':<15} default scope: {', '.join(r['scope']) if r['scope'] else '(none: pass --scope)'}")
     elif cmd == "status":
-        print(review.status_text(root))
+        print(review.status_json(root) if args.json else review.status_text(root))
     elif cmd == "stop":
         ids = runner.stop(root, args.run)
         print("stopping run " + ", ".join(f"#{i}" for i in ids) + "; it will be rolled back in a moment")
     elif cmd == "approve":
-        print(f"run #{review.approve_run(root, args.run_id)['id']} approved: changes kept")
+        run = review.approve_run(root, args.run_id, commit=args.commit, message=args.message)
+        print(f"run #{run['id']} approved: changes kept" + (f" and committed as {run['commit']}" if run.get("commit") else ""))
     elif cmd == "reject":
         res = review.reject_run(root, args.run_id)
         print(f"run #{args.run_id} rolled back: {len(res['reverted'])} files restored")

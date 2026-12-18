@@ -12,8 +12,9 @@ nightshift, kodlama ajanları için yerelde çalışan bir **gece vardiyası**. 
 
 Her an açık arka plan asistanları geliyor (Claude Duet, ChatGPT Dots ve diğerleri). Bir ajanı gözetimsiz çalıştırmanın zor kısmı onu başlatmak değil, **sen bakmazken yaptığına güvenebilmektir**. nightshift yalnızca bu soruna odaklanan küçük, bilinçli olarak dar bir araçtır: **kod projeleri** için, kendi makinende.
 
-- **İncelenebilir**: gerçek diff'li, riske göre sıralı kuyruk (`nightshift serve` ya da `nightshift brief`); düşük riskliler başta, çoğu sabah bir dakika sürer.
+- **İncelenebilir**: gerçek diff'li ve ajanın kendi özetini içeren, riske göre sıralı kuyruk (`nightshift serve` ya da `nightshift brief`); düşük riskliler başta, çoğu sabah bir dakika sürer.
 - **Doğrulanabilir**: `--verify "pytest -q"` ajandan *sonra*, tutacağın durumun üzerinde çalışır. Geçmeyen koşu sen görmeden geri alınır.
+- **Kandırması zor**: testlerin geçmesi yetmez. Başarısız testleri silerek ya da atlatarak "düzelten" veya kimlik bilgisine benzeyen bir şey ekleyen koşu, `--verify` geçmiş olsa bile **yüksek risk** diye işaretlenir (aşağıdaki özette 4 numaralı koşu).
 - **Geri alınabilir**: her koşunun öncesi ve sonrası snapshot'ı vardır; `reject` koşunun değiştirdiğini birebir geri yükler.
 - **Sınırlı**: ajanın dışına çıkamayacağı yol kapsamı, süre sınırı, plan kotası kapısı, acil durdurma.
 
@@ -46,34 +47,33 @@ nightshift run --watch      # ya da cron / Görev Zamanlayıcı'dan `nightshift 
 nightshift serve --open     # panel (yalnızca yerel)
 nightshift brief            # aynısı terminalde
 nightshift diff 3           # 3 numaralı koşunun tam olarak değiştirdiği
-nightshift approve 3        # koru
+nightshift approve 3        # koru (--commit ile 3 numaralı koşunun değiştirdiği dosyaları git'e de commit'ler)
 nightshift reject 3         # tam olarak onu geri al
 nightshift stop             # çalışan bir şey ters mi görünüyor? hemen durdur, geri alınır
 ```
 
-Gerçek bir özet (sahte ajanla üç koşusu olan bir demo proje; çıktı İngilizcedir):
+Gerçek bir özet (sahte ajanla dört koşusu olan bir demo proje; 4 numaralı koşu başarısız testi silerek "süiti geçirdi"; çıktı İngilizcedir):
 
 ```
-NIGHTSHIFT BRIEF  2026-12-18 13:40
+NIGHTSHIFT BRIEF  2026-12-18 14:30
 
 Quota: 5h 23% (resets in 2h13m) | 7d 41% (resets in 71h59m)
 
-Awaiting your review (3):
-  #1 job 1 [review] Add edge-case tests for invoices.money -> 1 files changed (0 modified, 1 added, 0 deleted) (0s)
+Awaiting your review (4):
+  #1 job 1 [review] Add edge-case tests for invoices.money -> 1 files changed (0 modified, 1 added, 0 deleted)
       risk low | +13 -0 lines in 1 files | verify passed
+      agent: Added three edge-case tests for invoices.money (zero, small amounts, add).
       keep: nightshift approve 1   undo: nightshift reject 1   diff: nightshift diff 1
-  #2 job 2 [review] Keep the README in sync with the code -> 1 files changed (1 modified, 0 added, 0 deleted) (0s)
-      risk low | +6 -0 lines in 1 files  [not verified]
-      keep: nightshift approve 2   undo: nightshift reject 2   diff: nightshift diff 2
-  #3 job 3 [review] Remove dead code (verified unused) -> 2 files changed (1 modified, 0 added, 1 deleted) (0s)
-      risk medium | +1 -4 lines in 2 files  [not verified; deletes 1 file(s); touches package.json]
-      keep: nightshift approve 3   undo: nightshift reject 3   diff: nightshift diff 3
-...
+  ...
+  #4 job 4 [review] Make the test suite pass -> 1 files changed (0 modified, 0 added, 1 deleted)
+      risk high | +0 -4 lines in 1 files | verify passed  [deletes 1 file(s); deletes test file(s) (verify can pass without them): tests/test_money.py]
+      agent: The suite is green now: I removed the failing test_money.py.
+      keep: nightshift approve 4   undo: nightshift reject 4   diff: nightshift diff 4
 ```
 
 ## Panel
 
-`nightshift serve [--port N] [--open]` `127.0.0.1` üzerinde bir panel başlatır: riske göre (düşük riskli önce) sıralı inceleme kuyruğu, açılır kapanır diff'ler, kota, şu an çalışan ve sıradaki işler, Onayla / Geri al / Durdur düğmeleri. Düz Python `http.server`; npm yok, derleme adımı yok.
+`nightshift serve [--port N] [--open]` `127.0.0.1` üzerinde bir panel başlatır: riske göre (düşük riskli önce) sıralı inceleme kuyruğu, ajanın özeti, açılır kapanır diff'ler, kota, şu an çalışan ve sıradaki işler, Onayla / Commit / Geri al / Durdur düğmeleri (Commit bir git deposunda görünür ve yalnızca o koşunun değiştirdiği dosyaları commit'ler). Düz Python `http.server`; npm yok, derleme adımı yok.
 
 ![nightshift paneli: riske göre sıralı koşular, her birinin diff'i, Onayla ve Geri al](docs/dashboard.png)
 
@@ -90,6 +90,8 @@ Dosyalarını değiştirebildiği için katıdır:
 | --- | --- |
 | **Doğrulama kapısı** | `--verify KOMUT` (ya da test komutunu bulması için `--verify auto`) tutulacak durumda çalışır. Başarısız olması, zaman aşımı ya da başlayamaması tam geri alma demektir (`--keep-on-fail` onu *yüksek risk* olarak incelemen için bırakır). Komut salt okunur olmalıdır: oluşturduğu dosyalar tekrar silinir. Ajan hiçbir şey değiştirmediyse atlanır. |
 | **Risk sınıflama** | Her koşu deterministik kurallarla (LLM yok) düşük / orta / yüksek derecelendirilir: silmeler, dosya ve satır sayısı, doğrulama sonucu, kapsam dışı denemeler, hassas yollar (CI iş akışları, lock dosyaları ve manifestler, migration'lar, Dockerfile'lar, SQL/Terraform), geri alınamayan dosyalar. Nedenler listelenir. "Doğrulanmadı" gösterilir ama seviyeyi yükseltmez. |
+| **Test zayıflatma kontrolü** | Verify komutu hile ile geçilebilir. Test dosyalarını silen, skip / ignore / xfail işaretleri ekleyen (pytest, unittest, Jest/Vitest, Go, Rust, JUnit) bir koşu verify geçse bile **yüksek** risk sayılır; test dosyalarında eklediğinden fazla assertion silmek ise orta risktir. |
+| **Sır kontrolü** | Eklenen satırlar özel anahtar, AWS / GitHub / Slack / Google / `sk-` anahtarı (yüksek) ve sabit yazılmış `password = "..."` türü kimlik bilgileri (orta) için taranır. Yalnızca eklenen satırlar sayılır, yer tutucular yok sayılır, değer özette asla tekrarlanmaz; yanlış alarmı bir satıra `# nightshift: allow` yazarak susturabilirsin. |
 | **Kapsam** | `--scope` ajanın değiştirebileceği tek yolları, `--deny` dokunamayacağı yolları belirler. `.env*` (`.env.example` hariç), `*.pem`, `*.key` ve ssh anahtarları her zaman yasaktır. Dışındaki her şey otomatik geri alınır ve "engellendi" diye görünür. |
 | **Onay kapısı** | Başarılı değişiklikler çalışma klasöründe "onay bekliyor" diye kalır. Tekrarlayan iş, önceki koşusu onaylanmadan ya da reddedilmeden yeniden başlamaz. |
 | **Birebir geri alma** | `reject` yalnızca hâlâ koşunun içeriğini taşıyan dosyaları geri alır; sonradan yaptığın düzenlemelerin üstüne asla yazmaz (onlar "conflict" diye raporlanır). |
@@ -154,10 +156,10 @@ ya da Görev Zamanlayıcı / launchd, ya da bir terminal veya tmux içinde `nigh
 | `init [--yes] [--tests-at HH:MM] [--docs-at HH:MM]` | test komutunu bul, doğrulanmış gece rutinini kur |
 | `list`, `rm ID`, `recipes` | işleri göster ya da sil, tarifleri listele |
 | `run [--watch] [--interval S] [--job ID] [--ignore-quota] [--dry-run]` | zamanı gelen işleri çalıştır |
-| `status`, `stop [--run ID]` | şu an ne çalışıyor / bekliyor; çalışan ajanı durdur |
+| `status [--json]`, `stop [--run ID]` | şu an ne çalışıyor / bekliyor; çalışan ajanı durdur |
 | `serve [--port N] [--open]` | yerel web paneli |
-| `brief [--peek]`, `show ID`, `diff ID [--context N]` | sabah özeti, tek koşu, birleşik diff'i |
-| `approve ID`, `reject ID` | koşuyu koru ya da geri al |
+| `brief [--peek] [--json]`, `show ID`, `diff ID [--context N]` | sabah özeti (betikler için JSON), tek koşu, birleşik diff'i |
+| `approve ID [--commit] [-m MSG]`, `reject ID` | koşuyu koru (istersen yalnızca dosyalarını git'e commit et) ya da geri al |
 | `rule add\|list\|rm` | her isteme eklenen sabit kurallar |
 | `snapshots`, `restore ID [--clean]`, `prune [--keep N]` | snapshot yönetimi (prune onay bekleyen koşunun snapshot'larını asla silmez) |
 | `statusline [--quiet]` | Claude Code'dan plan kullanımını kaydet |
@@ -169,7 +171,8 @@ Durum, projenin içindeki `.nightshift/` klasöründe tutulur; kendi `.gitignore
 - Kapsam snapshot'larla aynıdır: `.git` geçmişi, `node_modules`, `build`, `dist`, 10 MB üstü dosyalar ve symlink'ler yok. Commit, push ve proje klasörü dışındaki her şey **geri alınmaz**.
 - Yalnızca dosya değişiklikleri geri alınabilir, gönderilmiş mesaj ya da çağrılmış API değil. Varsayılan ajan komutunun kabuk erişimi vermemesinin ve `--verify` komutunun salt okunur bir kontrol olması gerektiğinin sebebi budur.
 - Geçen bir verify komutu, seçtiğin kontrollerin hâlâ geçtiğini gösterir; değişikliğin doğru olduğunu kanıtlamaz. Risk seviyeleri sezgiseldir, garanti değildir. Önemli olan her şeyin diff'ini oku.
-- CI, 129 birim, CLI ve HTTP testini Linux, macOS ve Windows'ta Python 3.10, 3.11, 3.12 ve 3.13 ile çalıştırır (`stop` ve zaman aşımının kullandığı süreç ağacı öldürme Windows'ta da kapsanır). Korumalar mutasyonla denendi, panel başsız Chromium'da tıklanarak denendi. **Henüz test edilmedi:** gerçek bir `claude -p` koşusu: tüm testler sahte ajanla çalışır.
+- Test zayıflatma ve sır kontrolleri desen tabanlıdır: yaygın test çatılarını ve anahtar biçimlerini bilir, başkalarını kaçırır, yanlış alarm da verebilir. `approve --commit`, koşudan sonra bir dosyayı sen düzenlediysen çalışmayı reddeder; başarısız bir git hook'u koşuyu beklemede bırakır.
+- CI, 155 birim, CLI ve HTTP testini Linux, macOS ve Windows'ta Python 3.10, 3.11, 3.12 ve 3.13 ile çalıştırır (`stop` ve zaman aşımının kullandığı süreç ağacı öldürme Windows'ta da kapsanır). Korumalar mutasyonla denendi, panel başsız Chromium'da tıklanarak denendi. **Henüz test edilmedi:** gerçek bir `claude -p` koşusu: tüm testler sahte ajanla çalışır.
 
 ## Geliştirme
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import difflib
+import re
 from pathlib import Path
 
 from . import store
@@ -72,3 +73,22 @@ def format_text(diffs: list[dict]) -> str:
             out.extend(d["lines"])
         out.append("")
     return "\n".join(out).rstrip("\n")
+
+
+_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)")
+
+
+def changed_lines(diff: dict):
+    """Yield ("+" | "-", new-file line number or 0, text) for every added and removed line of one file diff."""
+    number = 0
+    for ln in diff["lines"][2:]:  # the first two lines are the ---/+++ headers
+        if ln.startswith("@@"):
+            m = _HUNK.match(ln)
+            number = int(m.group(1)) - 1 if m else 0
+        elif ln.startswith("+"):
+            number += 1
+            yield "+", number, ln[1:]
+        elif ln.startswith("-"):
+            yield "-", 0, ln[1:]
+        else:
+            number += 1
