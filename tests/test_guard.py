@@ -187,8 +187,8 @@ class JsonTests(FeatureCase):
 
 def remove_git_dir(root):
     """Delete .git; on Windows its object files are read-only and rmtree needs them writable first."""
-    for base, dirs, files in os.walk(root / ".git"):
-        for name in dirs + files:
+    for base, _, files in os.walk(root / ".git"):
+        for name in files:  # files only: clearing a directory's execute bit would make it untraversable on Linux
             os.chmod(os.path.join(base, name), stat.S_IWRITE | stat.S_IREAD)
     shutil.rmtree(root / ".git")
 
