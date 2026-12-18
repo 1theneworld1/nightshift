@@ -57,19 +57,25 @@ pre.diff{margin:0;overflow-x:auto;font:12.5px/1.45 ui-monospace,SFMono-Regular,M
 pre.diff span{display:block;padding:0 12px;white-space:pre}.add{background:var(--add-bg)}.del{background:var(--del-bg)}.hunk{color:var(--blue);background:var(--hdr)}
 .note{padding:8px 12px;color:var(--muted);font-size:13px}
 .empty{color:var(--muted);padding:14px 0}table{width:100%;border-collapse:collapse;font-size:14px}td{padding:7px 8px;border-top:1px solid var(--line);vertical-align:top}
-td.id{white-space:nowrap;color:var(--muted)}footer{margin-top:40px;color:var(--muted);font-size:12.5px}footer a{color:inherit}.banner{background:var(--amber-bg);color:var(--amber);padding:10px 14px;border-radius:10px;margin-top:14px;display:flex;justify-content:space-between;gap:10px;align-items:center}
+td.id{white-space:nowrap;color:var(--muted)}footer{margin-top:40px;color:var(--muted);font-size:12.5px}footer a{color:inherit}#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:10px 18px;border-radius:10px;font-weight:600;opacity:0;pointer-events:none;transition:opacity .2s;max-width:90vw}#toast.show{opacity:1}#toast.err{background:var(--red);color:#fff}
+.banner{background:var(--amber-bg);color:var(--amber);padding:10px 14px;border-radius:10px;margin-top:14px;display:flex;justify-content:space-between;gap:10px;align-items:center}
 """
 
 JS = """
 const base = location.pathname.replace(/\\/?$/, '/');
+const toast = (msg, bad) => {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.className = 'show' + (bad ? ' err' : '');
+};
 async function act(path, btn) {
   btn.disabled = true;
   let res, data = {};
   try { res = await fetch(base + path, {method: 'POST', headers: {'X-Nightshift': '1'}}); data = await res.json(); }
-  catch (e) { alert('Request failed: ' + e); btn.disabled = false; return; }
-  if (!res.ok) { alert(data.error || 'Request failed'); btn.disabled = false; return; }
-  if (data.message) { alert(data.message); }
-  location.reload();
+  catch (e) { toast('Request failed: ' + e, true); btn.disabled = false; return; }
+  if (!res.ok) { toast(data.error || 'Request failed', true); btn.disabled = false; return; }
+  toast(data.message || 'Done');
+  setTimeout(() => location.reload(), 1300);
 }
 document.addEventListener('click', (e) => {
   const btn = e.target.closest('button[data-act]');
@@ -78,7 +84,7 @@ document.addEventListener('click', (e) => {
   if (ask && !confirm(ask)) return;
   act(btn.dataset.act, btn);
 });
-setInterval(() => { if (!document.querySelector('details[open]')) location.reload(); }, 20000);
+setInterval(() => { if (!document.querySelector('details[open]') && !document.querySelector('#toast.show')) location.reload(); }, 20000);
 """
 
 
@@ -189,6 +195,7 @@ def render_page(root: Path, nonce: str, now: float | None = None) -> str:
         f'<h2>Review queue &middot; lowest risk first</h2>{review_html}'
         f'<h2>Other runs</h2><div class="card">{recent_html}</div>'
         f'<h2>Jobs</h2><div class="card">{jobs_html}</div>'
+        f'<div id="toast" role="status" aria-live="polite"></div>'
         f'<footer>Local only &middot; nightshift {esc(__version__)} &middot; '
         f'<a href="">reload</a></footer></main>'
         f'<script nonce="{nonce}">{JS}</script></body></html>'

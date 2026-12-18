@@ -2,11 +2,13 @@
 
 **Wake up to changes you can trust in 60 seconds.**
 
+[![tests](https://github.com/1theneworld1/nightshift/actions/workflows/ci.yml/badge.svg)](https://github.com/1theneworld1/nightshift/actions/workflows/ci.yml)
+
 Türkçe: [README.tr.md](README.tr.md)
 
 nightshift is a local **night shift for coding agents**. Queue tasks, let an unattended agent work while you sleep, and open a review queue in the morning where every run comes with a diff, a risk level and an independent verification result. Approve what is fine, undo the rest with one click. Undo is exact: it never overwrites an edit you made afterwards.
 
-![The nightshift dashboard: review queue sorted by risk, each run with its diff, Approve and Undo](docs/dashboard.png)
+![nightshift dashboard: review queue sorted by risk, Approve one run, Undo another](docs/demo.gif)
 
 Always-on background assistants are arriving (Claude Duet, ChatGPT Dots and others). The hard part of running an agent unattended is not starting it, it is **trusting what it did when you were not looking**. nightshift is a small, deliberately narrow tool for that one problem, on **code projects**, on your own machine:
 
@@ -72,6 +74,8 @@ Awaiting your review (3):
 ## The dashboard
 
 `nightshift serve [--port N] [--open]` starts a dashboard on `127.0.0.1`: the review queue (lowest risk first) with collapsible diffs, quota, what is running, what is next, and Approve / Undo / Stop buttons. It is plain Python `http.server`, no npm, no build step.
+
+![The nightshift dashboard: runs sorted by risk, each with its diff, Approve and Undo](docs/dashboard.png)
 
 It can change your files, so it is strict:
 
@@ -165,7 +169,7 @@ State lives in `.nightshift/` inside the project (this repository's `.gitignore`
 - Coverage equals the snapshots: no `.git` history, `node_modules`, `build`, `dist`, files over 10 MB or symlinks. Commits, pushes and anything outside the project folder are **not** undone.
 - Only file changes can be rolled back, not messages sent or APIs called. That is why the default agent command does not allow shell access, and why `--verify` should be a read-only check.
 - A passing verify command shows the checks you chose still pass; it does not prove the change is correct. Risk levels are heuristics, not guarantees. Read the diff of anything that matters.
-- Tested on Linux with a fake agent: 128 unit, CLI and HTTP tests on Python 3.11, 3.12 and 3.13, with mutation checks on the guards, and the dashboard clicked through in headless Chromium. **Not tested yet:** a live `claude -p` run, Windows (including the `taskkill` process-tree kill), macOS and Python 3.10.
+- CI runs the 129 unit, CLI and HTTP tests on Linux, macOS and Windows with Python 3.10, 3.11, 3.12 and 3.13 (the process-tree kill used by `stop` and timeouts is covered on Windows too). Guards were mutation-checked and the dashboard was clicked through in headless Chromium. **Not tested yet:** a live `claude -p` run: every test uses a fake agent.
 
 ## Development
 

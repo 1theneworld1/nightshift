@@ -136,6 +136,11 @@ class PageTests(WebCase):
         self.assertEqual(len(re.findall(r"<script", page)), 1)  # only our own nonce'd script
         self.assertEqual(self.forbidden_attributes(page), [])  # the CSP forbids inline styles and event handlers
 
+    def test_feedback_uses_an_inline_toast_not_blocking_alerts(self):
+        page = self.page()
+        self.assertIn('id="toast"', page)
+        self.assertNotIn("alert(", page)
+
     def test_queue_is_sorted_by_risk_and_shows_the_diff(self):
         risky = self.run_job("import pathlib; pathlib.Path('package.json').write_text('{}')")
         calm = self.run_job(WRITE_NEW)

@@ -2,11 +2,13 @@
 
 **Sabah, güvenebileceğin değişikliklere 60 saniyede uyan.**
 
+[![tests](https://github.com/1theneworld1/nightshift/actions/workflows/ci.yml/badge.svg)](https://github.com/1theneworld1/nightshift/actions/workflows/ci.yml)
+
 English: [README.md](README.md)
 
 nightshift, kodlama ajanları için yerelde çalışan bir **gece vardiyası**. Görevleri kuyruğa alırsın, sen uyurken gözetimsiz bir ajan çalışır, sabah her koşunun diff'i, risk seviyesi ve bağımsız doğrulama sonucuyla geldiği bir inceleme kuyruğu açarsın. İyi olanı onaylarsın, gerisini tek tıkla geri alırsın. Geri alma birebirdir: sonradan senin yaptığın düzenlemenin üstüne asla yazmaz.
 
-![nightshift paneli: riske göre sıralı inceleme kuyruğu, her koşunun diff'i, Onayla ve Geri al düğmeleri](docs/dashboard.png)
+![nightshift paneli: riske göre sıralı kuyruk, bir koşuyu onayla, diğerini geri al](docs/demo.gif)
 
 Her an açık arka plan asistanları geliyor (Claude Duet, ChatGPT Dots ve diğerleri). Bir ajanı gözetimsiz çalıştırmanın zor kısmı onu başlatmak değil, **sen bakmazken yaptığına güvenebilmektir**. nightshift yalnızca bu soruna odaklanan küçük, bilinçli olarak dar bir araçtır: **kod projeleri** için, kendi makinende.
 
@@ -72,6 +74,8 @@ Awaiting your review (3):
 ## Panel
 
 `nightshift serve [--port N] [--open]` `127.0.0.1` üzerinde bir panel başlatır: riske göre (düşük riskli önce) sıralı inceleme kuyruğu, açılır kapanır diff'ler, kota, şu an çalışan ve sıradaki işler, Onayla / Geri al / Durdur düğmeleri. Düz Python `http.server`; npm yok, derleme adımı yok.
+
+![nightshift paneli: riske göre sıralı koşular, her birinin diff'i, Onayla ve Geri al](docs/dashboard.png)
 
 Dosyalarını değiştirebildiği için katıdır:
 
@@ -165,7 +169,7 @@ Durum, projenin içindeki `.nightshift/` klasöründe tutulur; kendi `.gitignore
 - Kapsam snapshot'larla aynıdır: `.git` geçmişi, `node_modules`, `build`, `dist`, 10 MB üstü dosyalar ve symlink'ler yok. Commit, push ve proje klasörü dışındaki her şey **geri alınmaz**.
 - Yalnızca dosya değişiklikleri geri alınabilir, gönderilmiş mesaj ya da çağrılmış API değil. Varsayılan ajan komutunun kabuk erişimi vermemesinin ve `--verify` komutunun salt okunur bir kontrol olması gerektiğinin sebebi budur.
 - Geçen bir verify komutu, seçtiğin kontrollerin hâlâ geçtiğini gösterir; değişikliğin doğru olduğunu kanıtlamaz. Risk seviyeleri sezgiseldir, garanti değildir. Önemli olan her şeyin diff'ini oku.
-- Linux'ta sahte ajanla test edildi: Python 3.11, 3.12 ve 3.13'te 128 birim, CLI ve HTTP testi, korumalar için mutasyon kontrolleri; panel başsız Chromium'da tıklanarak denendi. **Henüz test edilmedi:** gerçek bir `claude -p` koşusu, Windows (süreç ağacını öldüren `taskkill` dahil), macOS ve Python 3.10.
+- CI, 129 birim, CLI ve HTTP testini Linux, macOS ve Windows'ta Python 3.10, 3.11, 3.12 ve 3.13 ile çalıştırır (`stop` ve zaman aşımının kullandığı süreç ağacı öldürme Windows'ta da kapsanır). Korumalar mutasyonla denendi, panel başsız Chromium'da tıklanarak denendi. **Henüz test edilmedi:** gerçek bir `claude -p` koşusu: tüm testler sahte ajanla çalışır.
 
 ## Geliştirme
 
