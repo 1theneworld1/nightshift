@@ -1,5 +1,7 @@
 import json
 import os
+import shutil
+import stat
 import subprocess
 import threading
 from unittest import mock
@@ -183,6 +185,14 @@ class JsonTests(FeatureCase):
         self.assertEqual(data["jobs"][0]["task"], "later")
 
 
+def remove_git_dir(root):
+    """Delete .git; on Windows its object files are read-only and rmtree needs them writable first."""
+    for base, dirs, files in os.walk(root / ".git"):
+        for name in dirs + files:
+            os.chmod(os.path.join(base, name), stat.S_IWRITE | stat.S_IREAD)
+    shutil.rmtree(root / ".git")
+
+
 def git(root, *args):
     return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=True).stdout.strip()
 
@@ -239,9 +249,8 @@ class CommitTests(FeatureCase):
         self.assertEqual(state.load(self.root)["runs"][0]["review"], "pending")
 
     def test_not_a_git_repository(self):
-        import shutil
         run = self.run_job("import pathlib; pathlib.Path('a.txt').write_text('agent\\n')")
-        shutil.rmtree(self.root / ".git")
+        remove_git_dir(self.root)
         with self.assertRaises(NightshiftError):
             review.approve_run(self.root, run["id"], commit=True)
         self.assertEqual(state.load(self.root)["runs"][0]["review"], "pending")
@@ -264,7 +273,6 @@ class CommitTests(FeatureCase):
         self.assertEqual(git(self.root, "log", "-1", "--format=%s").split(":")[0], "nightshift")
 
     def test_no_commit_button_outside_git(self):
-        import shutil
         self.run_job("import pathlib; pathlib.Path('a.txt').write_text('agent\\n')")
-        shutil.rmtree(self.root / ".git")
+        remove_git_dir(self.root)
         self.assertNotIn("data-act=\"commit/", web.render_page(self.root, "n"))
