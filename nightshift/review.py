@@ -1,6 +1,8 @@
 """Reviewing runs (approve / reject) and the morning brief."""
 from __future__ import annotations
 
+import json
+import subprocess
 import time
 from pathlib import Path
 
@@ -9,13 +11,60 @@ from .store import NightshiftError
 from .util import fmt_dur, fmt_time, short
 
 
-def approve_run(root: Path, run_id: int) -> dict:
+def _git(root: Path, *args: str) -> str:
+    try:
+        proc = subprocess.run(["git", "--literal-pathspecs", *args], cwd=root, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise NightshiftError(f"git {args[0]} could not run: {exc}") from exc
+    if proc.returncode != 0:
+        raise NightshiftError(f"git {args[0]} failed: {(proc.stderr or proc.stdout).strip()[:400]}")
+    return proc.stdout.strip()
+
+
+def commit_message(run: dict) -> str:
+    head = f"nightshift: {short(run['task'].splitlines()[0] if run['task'] else 'run', 60)}"
+    body = [f"Run #{run['id']} (job {run['job_id']})"]
+    rl = risk_line(run)
+    if rl:
+        body.append(rl)
+    if run.get("summary"):
+        body += ["", "Agent summary: " + run["summary"]]
+    return head + "\n\n" + "\n".join(body)
+
+
+def _commit(root: Path, run: dict, message: str | None) -> str:
+    """Commit exactly the files this run changed (and nothing else that is staged). Returns the short commit hash."""
+    if _git(root, "rev-parse", "--is-inside-work-tree") != "true":
+        raise NightshiftError("not a git repository")
+    stale = []
+    for rel, change in run["changes"].items():
+        path = root / rel
+        now = store.sha256_file(path) if path.is_file() else None
+        if now != change["after"]:
+            stale.append(rel)
+    if stale:
+        raise NightshiftError("cannot commit: edited since the run: " + ", ".join(sorted(stale)[:5]) + " (approve without --commit, or review them first)")
+    paths = sorted(run["changes"])
+    _git(root, "add", "-A", "--", *paths)
+    _git(root, "commit", "-m", message or commit_message(run), "--", *paths)
+    return _git(root, "rev-parse", "--short", "HEAD")
+
+
+def approve_run(root: Path, run_id: int, commit: bool = False, message: str | None = None) -> dict:
+    root = Path(root)
+    run = state.get(state.load(root)["runs"], run_id, "run")
+    if run["review"] != "pending":
+        raise NightshiftError(f"run #{run_id} has nothing awaiting review")
+    sha = _commit(root, run, message) if commit else None
+
     def fn(data: dict) -> dict:
-        run = state.get(data["runs"], run_id, "run")
-        if run["review"] != "pending":
+        target = state.get(data["runs"], run_id, "run")
+        if target["review"] != "pending":
             raise NightshiftError(f"run #{run_id} has nothing awaiting review")
-        run["review"], run["reviewed"] = "approved", time.time()
-        return dict(run)
+        target["review"], target["reviewed"] = "approved", time.time()
+        if sha:
+            target["commit"] = sha
+        return dict(target)
 
     return state.update(root, fn)
 
@@ -122,7 +171,9 @@ def status_text(root: Path, now: float | None = None) -> str:
 
 def show_run(root: Path, run_id: int) -> str:
     run = state.get(state.load(root)["runs"], run_id, "run")
-    out = [run_line(run), f"  started: {fmt_time(run['started'])}   review: {run['review'] or '-'}"]
+    out = [run_line(run), f"  started: {fmt_time(run['started'])}   review: {run['review'] or '-'}" + (f"   commit: {run['commit']}" if run.get("commit") else "")]
+    if run.get("summary"):
+        out.append(f"  agent says: {run['summary']}")
     out.append(f"  snapshots: before {run['pre_snapshot']}, after {run['post_snapshot']}")
     if run["log"]:
         out.append(f"  agent log: {run['log']}")
@@ -151,6 +202,8 @@ def brief(root: Path, peek: bool = False, now: float | None = None) -> str:
         rl = risk_line(run)
         if rl:
             out.append("      " + rl)
+        if run.get("summary"):
+            out.append("      agent: " + short(run["summary"], 150))
         if run["violations"]:
             out.append(f"      ! {len(run['violations'])} out-of-scope change(s) were blocked")
         out.append(f"      keep: nightshift approve {run['id']}   undo: nightshift reject {run['id']}   diff: nightshift diff {run['id']}")
@@ -185,3 +238,48 @@ def brief(root: Path, peek: bool = False, now: float | None = None) -> str:
             pass
         state.update(root, lambda d: d.update(last_brief=now))
     return text
+
+
+def run_data(run: dict) -> dict:
+    """A run as plain data for scripts (`brief --json`, `status --json`)."""
+    return {
+        "id": run["id"], "job_id": run["job_id"], "task": run["task"], "status": run["status"], "review": run["review"],
+        "reason": run["reason"], "risk": run.get("risk"), "stat": run.get("stat"), "verify": run.get("verify"),
+        "files": sorted(run["changes"]), "violations": run["violations"], "conflicts": run["conflicts"],
+        "summary": run.get("summary", ""), "commit": run.get("commit"),
+        "started": run["started"], "finished": run["finished"], "duration": run.get("duration"),
+    }
+
+
+def _job_data(job: dict) -> dict:
+    return {"id": job["id"], "task": job["task"], "kind": job["kind"], "next_run": job["next_run"],
+            "deferred": job.get("deferred"), "verify": job.get("verify"), "recipe": job.get("recipe")}
+
+
+def brief_json(root: Path, peek: bool = False, now: float | None = None) -> str:
+    """The same information as `brief`, as JSON."""
+    now = time.time() if now is None else now
+    data = state.load(Path(root))
+    since = data["last_brief"] or now - 24 * 3600
+    pending = sorted((r for r in data["runs"] if r["review"] == "pending"), key=lambda r: (risk.rank(r), r["id"]))
+    recent = [r for r in data["runs"] if r["review"] != "pending" and (r["finished"] or 0) >= since and r["status"] != "running"]
+    payload = {
+        "generated": now, "quota": quota.quota_summary(now), "pending": [run_data(r) for r in pending],
+        "recent": [run_data(r) for r in recent], "jobs": [_job_data(j) for j in data["jobs"] if j["enabled"]],
+    }
+    if not peek:
+        state.update(Path(root), lambda d: d.update(last_brief=now))
+    return json.dumps(payload, indent=2)
+
+
+def status_json(root: Path, now: float | None = None) -> str:
+    now = time.time() if now is None else now
+    data = state.load(Path(root))
+    active = (store.data_dir(Path(root)) / "run.lock").is_file()
+    payload = {
+        "generated": now, "quota": quota.quota_summary(now), "runner_active": active,
+        "running": [run_data(r) for r in data["runs"] if r["status"] == "running"],
+        "pending": sum(1 for r in data["runs"] if r["review"] == "pending"),
+        "jobs": [_job_data(j) for j in data["jobs"] if j["enabled"]],
+    }
+    return json.dumps(payload, indent=2)

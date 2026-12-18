@@ -1,7 +1,7 @@
 """Deterministic review triage: how much attention does a run deserve? No model involved, every reason is visible."""
 from __future__ import annotations
 
-from . import store
+from . import leaks, store, testguard
 
 LEVELS = ("low", "medium", "high")
 
@@ -26,7 +26,11 @@ def is_sensitive(rel: str) -> bool:
     )
 
 
-def assess(run: dict, stat: dict) -> dict:
+def _more(items: list[str], limit: int = 3) -> str:
+    return ", ".join(items[:limit]) + (f" (+{len(items) - limit} more)" if len(items) > limit else "")
+
+
+def assess(run: dict, stat: dict, file_diffs: list[dict] | None = None) -> dict:
     """{"level": low|medium|high, "reasons": [...]}. The level is the worst signal; "not verified" is shown but never raises it."""
     level = 0
     reasons: list[str] = []
@@ -60,6 +64,17 @@ def assess(run: dict, stat: dict) -> dict:
         bump(1, "touches " + ", ".join(sensitive[:3]) + (f" (+{len(sensitive) - 3} more)" if len(sensitive) > 3 else ""))
     if run.get("conflicts"):
         bump(1, f"{len(run['conflicts'])} file(s) could not be rolled back")
+    if file_diffs:
+        secrets = leaks.scan(file_diffs)
+        if secrets:
+            bump(max(f["level"] for f in secrets), "possible secret: " + _more([f"{f['kind']} at {f['path']}:{f['line']}" for f in secrets]))
+        weak = testguard.scan(file_diffs)
+        if weak["deleted"]:
+            bump(2, "deletes test file(s) (verify can pass without them): " + _more(weak["deleted"]))
+        if weak["skips"]:
+            bump(2, "adds skipped or ignored tests in " + _more(sorted(weak["skips"])))
+        if weak["assertions"]:
+            bump(1, "removes more assertions than it adds in " + _more([f"{p} (-{n})" for p, n in sorted(weak["assertions"].items())]))
     return {"level": LEVELS[level], "reasons": reasons}
 
 

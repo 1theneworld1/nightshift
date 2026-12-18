@@ -8,7 +8,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import diffs, jobs, notify, quota, risk, scope, state, store
+from . import diffs, jobs, notify, quota, risk, scope, state, store, summary
 from .store import NightshiftError
 from .util import fmt_dur, split_command
 
@@ -179,6 +179,7 @@ def _execute(root: Path, job: dict, run: dict) -> None:
     started = time.time()
     res = _run_proc(argv, root, job["max_minutes"] * 60, on_start=lambda pid: _set_pid(root, run["id"], pid), flag=stop_flag(root, run["id"]))
     run["exit_code"] = res["code"]
+    run["summary"] = summary.summarize(res["output"])
     log = store.ensure_layout(root) / "logs" / f"run-{run['id']}.log"
     log.write_text(res["output"], encoding="utf-8")
     run["log"] = str(log)
@@ -217,8 +218,9 @@ def _execute(root: Path, job: dict, run: dict) -> None:
     else:
         run["status"] = "review" if run["changes"] else "ok"
     if run["changes"]:
-        run["stat"] = diffs.stat(diffs.run_diff(root, run))
-        run["risk"] = risk.assess(run, run["stat"])
+        file_diffs = diffs.run_diff(root, run)
+        run["stat"] = diffs.stat(file_diffs)
+        run["risk"] = risk.assess(run, run["stat"], file_diffs)
     run["review"] = "pending" if run["changes"] else None
     run["duration"] = time.time() - started
 
@@ -233,7 +235,7 @@ def run_job(root: Path, job_id: int) -> dict:
             "id": d["next_run"], "job_id": job_id, "task": job["task"], "started": time.time(), "finished": None,
             "status": "running", "exit_code": None, "reason": "", "pre_snapshot": None, "post_snapshot": None,
             "changes": {}, "violations": [], "reverted": [], "conflicts": [], "review": None, "log": None, "duration": 0,
-            "pid": None, "verify": None, "stat": None, "risk": None, "notified": None,
+            "pid": None, "verify": None, "stat": None, "risk": None, "notified": None, "summary": "",
         }
         d["next_run"] += 1
         d["runs"].append(run)

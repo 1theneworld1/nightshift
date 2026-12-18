@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nightshift"
-version = "0.2.0"
+version = "0.3.0"
 description = "A local, quota-aware night shift for coding agents: queue tasks, review a morning brief, roll back exactly what you do not want."
 readme = "README.md"
 requires-python = ">=3.10"
