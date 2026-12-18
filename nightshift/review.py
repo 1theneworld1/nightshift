@@ -47,7 +47,8 @@ def protected_snapshots(root: Path) -> set[str]:
 
 def run_line(run: dict) -> str:
     counts = store.change_counts(run["changes"])
-    head = f"#{run['id']} job {run['job_id']} [{run['status']}] {short(run['task'], 50)}"
+    label = run["review"] if run["review"] in ("approved", "rejected") else run["status"]
+    head = f"#{run['id']} job {run['job_id']} [{label}] {short(run['task'], 50)}"
     if run["changes"]:
         total = sum(counts.values())
         head += f" -> {total} files changed ({counts['modified']} modified, {counts['added']} added, {counts['deleted']} deleted)"

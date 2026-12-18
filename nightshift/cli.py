@@ -76,6 +76,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_diff = sub.add_parser("diff", help="unified diff of what a run changed")
     p_diff.add_argument("run_id", type=int)
     p_diff.add_argument("--context", type=int, default=3, help="lines of context (default 3)")
+    p_serve = sub.add_parser("serve", help="local web dashboard: review queue with diffs, one-click approve / undo / stop")
+    p_serve.add_argument("--port", type=int, default=0, help="port on 127.0.0.1 (default: any free port)")
+    p_serve.add_argument("--open", action="store_true", help="open the dashboard in your browser")
     p_app = sub.add_parser("approve", help="keep the changes of a run")
     p_app.add_argument("run_id", type=int)
     p_rej = sub.add_parser("reject", help="roll back exactly what a run changed (never overwrites newer edits)")
@@ -141,6 +144,23 @@ def _dispatch(root: Path, args: argparse.Namespace) -> int:
         print(review.show_run(root, args.run_id))
     elif cmd == "diff":
         print(review.diff_text(root, args.run_id, args.context))
+    elif cmd == "serve":
+        from . import web
+
+        server, _ = web.make_server(root, args.port)
+        link = web.url(server)
+        print(f"nightshift dashboard: {link}")
+        print("local only (127.0.0.1); the secret in the link is the password. Ctrl-C to stop.")
+        if args.open:
+            import webbrowser
+
+            webbrowser.open(link)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.server_close()
     elif cmd == "recipes":
         for name in recipes.names():
             r = recipes.get(name)

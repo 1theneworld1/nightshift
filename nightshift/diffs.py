@@ -42,8 +42,9 @@ def file_diff(root: Path, rel: str, change: dict, context: int = 3) -> dict:
         n=context, lineterm="",
     ))
     out["lines"] = lines
-    out["added"] = sum(1 for ln in lines if ln.startswith("+") and not ln.startswith("+++"))
-    out["removed"] = sum(1 for ln in lines if ln.startswith("-") and not ln.startswith("---"))
+    body = lines[2:]  # the first two lines are the ---/+++ file headers; a content line may itself start with "---"
+    out["added"] = sum(1 for ln in body if ln.startswith("+"))
+    out["removed"] = sum(1 for ln in body if ln.startswith("-"))
     return out
 
 

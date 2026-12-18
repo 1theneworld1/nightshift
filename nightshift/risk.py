@@ -37,7 +37,7 @@ def assess(run: dict, stat: dict) -> dict:
         reasons.append(why)
 
     verify = (run.get("verify") or {}).get("result")
-    if verify in ("failed", "timeout"):
+    if verify in ("failed", "timeout", "error"):
         bump(2, f"verification {verify}")
     elif verify is None:
         reasons.append("not verified")

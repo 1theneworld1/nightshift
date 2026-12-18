@@ -164,6 +164,12 @@ class VerifyTests(FeatureCase):
         self.assertEqual(run["risk"]["level"], "high")
         self.assertTrue((self.root / "src" / "new.py").exists())
 
+    def test_a_verify_command_that_cannot_start_is_high_risk_when_kept(self):
+        run = self.run_job(WRITE_NEW, verify=["definitely-not-a-real-command-xyz"], keep_on_fail=True)
+        self.assertEqual(run["verify"]["result"], "error")
+        self.assertEqual(run["risk"]["level"], "high")
+        self.assertIn("verification error", run["risk"]["reasons"])
+
     def test_files_created_by_the_verify_command_are_removed(self):
         stray = py("import pathlib; pathlib.Path('.pytest_cache_stub').write_text('x'); pathlib.Path('a.txt').write_text('formatted')")
         run = self.run_job(WRITE_NEW, verify=stray)
