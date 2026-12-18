@@ -4,7 +4,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import __version__, jobs, quota, recipes, review, runner, store
+from . import __version__, detect, jobs, quota, recipes, review, runner, store
 from .store import NightshiftError
 
 
@@ -49,7 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
     when.add_argument("--every", metavar="DURATION", help="run now, then every 30m / 6h / 1d")
     p_add.add_argument("--max-minutes", type=float, default=30.0, help="kill the agent after this long (default 30)")
     p_add.add_argument("--keep-on-fail", action="store_true", help="keep partial changes (for review) when the agent or the verification fails instead of rolling back")
-    p_add.add_argument("--verify", default=None, metavar="CMD", help="command that must pass on the changes (e.g. \"python -m unittest\"); on failure everything is rolled back. Started without a shell")
+    p_add.add_argument("--verify", default=None, metavar="CMD", help="command that must pass on the changes (e.g. \"python -m unittest\"); on failure everything is rolled back. Started without a shell. `auto` detects the project's test command")
     p_add.add_argument("--verify-minutes", type=float, default=10.0, help="kill the verification after this long (default 10)")
     p_add.add_argument("--notify", default=None, metavar="CMD", help="command to run when a run finishes; {title} and {message} are replaced (default: $NIGHTSHIFT_NOTIFY)")
 
@@ -76,6 +76,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_diff = sub.add_parser("diff", help="unified diff of what a run changed")
     p_diff.add_argument("run_id", type=int)
     p_diff.add_argument("--context", type=int, default=3, help="lines of context (default 3)")
+    p_init = sub.add_parser("init", help="detect this project's test command and set up a verified nightly routine")
+    p_init.add_argument("--yes", action="store_true", help="queue the suggested jobs (default: only show them)")
+    p_init.add_argument("--tests-at", default="03:30", metavar="HH:MM", help="when the nightly tests job runs (default 03:30)")
+    p_init.add_argument("--docs-at", default="04:30", metavar="HH:MM", help="when the nightly docs job runs (default 04:30)")
     p_serve = sub.add_parser("serve", help="local web dashboard: review queue with diffs, one-click approve / undo / stop")
     p_serve.add_argument("--port", type=int, default=0, help="port on 127.0.0.1 (default: any free port)")
     p_serve.add_argument("--open", action="store_true", help="open the dashboard in your browser")
@@ -104,9 +108,55 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _resolve_verify(root: Path, spec: str | None) -> str | None:
+    if spec != "auto":
+        return spec
+    found = detect.best_verify(root)
+    if not found:
+        raise NightshiftError("could not detect a test command here; pass --verify CMD")
+    print(f"verify: {found['command']}  ({found['why']})")
+    return found["command"]
+
+
+def _init(root: Path, args: argparse.Namespace) -> None:
+    found = detect.detect(root)
+    print(f"project: {root}")
+    if found:
+        print("test command: " + found[0]["command"] + f"  ({found[0]['why']})")
+        for other in found[1:]:
+            print(f"  also found: {other['command']}  ({other['why']})")
+    else:
+        print("test command: none detected (jobs will run unverified unless you pass --verify CMD)")
+    existing = {j.get("recipe") for j in jobs.list_jobs(root)}
+    plan = []
+    if "tests" not in existing and found:
+        plan.append(("tests", found[0]["command"], args.tests_at))
+    if "docs-sync" not in existing:
+        plan.append(("docs-sync", None, args.docs_at))
+    if not plan:
+        print("nothing to add: the tests and docs-sync routines are already queued")
+    for recipe, verify, at in plan:
+        line = f"nightshift add --recipe {recipe}" + (f' --verify "{verify}"' if verify else "") + f" --daily {at}"
+        if not args.yes:
+            print("  would run: " + line)
+            continue
+        info = recipes.get(recipe)
+        job = jobs.add_job(root, recipes.compose_task(recipe, None), scope=info["scope"], verify=verify, daily=at, recipe=recipe)
+        print(f"  queued job #{job['id']}: {line}")
+    print()
+    if plan and not args.yes:
+        print("run `nightshift init --yes` to queue these.")
+    print("next:")
+    print("  nightshift run --watch     keep checking for due jobs (or put `nightshift run` in cron)")
+    print("  nightshift serve --open    the review dashboard")
+    print("  nightshift statusline      record plan usage so runs respect your limits (see README)")
+
+
 def _dispatch(root: Path, args: argparse.Namespace) -> int:
     cmd = args.command
-    if cmd == "add":
+    if cmd == "init":
+        _init(root, args)
+    elif cmd == "add":
         task, scope = args.task, args.scope
         if args.recipe:
             task = recipes.compose_task(args.recipe, args.task)
@@ -115,7 +165,7 @@ def _dispatch(root: Path, args: argparse.Namespace) -> int:
             raise NightshiftError("give a task, or --recipe NAME (see `nightshift recipes`)")
         job = jobs.add_job(root, task, scope=scope, deny=args.deny, agent=args.agent, at=args.at,
                            daily=args.daily, every=args.every, max_minutes=args.max_minutes, keep_on_fail=args.keep_on_fail,
-                           verify=args.verify, verify_minutes=args.verify_minutes, notify=args.notify, recipe=args.recipe)
+                           verify=_resolve_verify(root, args.verify), verify_minutes=args.verify_minutes, notify=args.notify, recipe=args.recipe)
         print(f"job #{job['id']} queued")
         print(jobs.describe_job(job))
     elif cmd == "list":

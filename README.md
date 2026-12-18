@@ -27,6 +27,9 @@ pip install git+https://github.com/1theneworld1/nightshift
 
 ```bash
 cd your-project
+nightshift init --yes       # detects your test command (pytest, npm, cargo, go, maven, gradle, dotnet, make...) and queues
+                            # a verified nightly tests job plus a docs-sync job; without --yes it only shows the plan
+
 nightshift rule add "NEVER modify prisma/schema.prisma"         # injected into every agent prompt
 
 # a ready-made recipe, verified by your test suite, every night at 03:30
@@ -81,7 +84,7 @@ It can change your files, so it is strict:
 
 | Layer | What it does |
 | --- | --- |
-| **Verify gate** | `--verify CMD` runs on the state that would be kept. Failing, timing out or not starting means a full rollback (`--keep-on-fail` keeps it for review as *high risk*). The command must be read-only: files it creates are removed again. Skipped when the agent changed nothing. |
+| **Verify gate** | `--verify CMD` (or `--verify auto` to detect your test command) runs on the state that would be kept. Failing, timing out or not starting means a full rollback (`--keep-on-fail` keeps it for review as *high risk*). The command must be read-only: files it creates are removed again. Skipped when the agent changed nothing. |
 | **Risk triage** | Every run is rated low / medium / high by deterministic rules (no LLM): deletions, number of files and lines, verification result, out-of-scope attempts, sensitive paths (CI workflows, lockfiles and manifests, migrations, Dockerfiles, SQL/Terraform), files that could not be rolled back. The reasons are listed. "Not verified" is shown but does not raise the level. |
 | **Scope** | `--scope` lists the only paths the agent may change, `--deny` the paths it must not. `.env*` (except `.env.example`), `*.pem`, `*.key` and ssh keys are always denied. Anything outside is reverted automatically and shown as blocked. |
 | **Review gate** | Successful changes stay in your working tree flagged as awaiting review. A recurring job will not start again until its previous run is approved or rejected. |
@@ -144,6 +147,7 @@ or use Task Scheduler / launchd, or just `nightshift run --watch` in a terminal 
 | Command | Purpose |
 | --- | --- |
 | `add [TASK] [--recipe R] [--scope G] [--deny G] [--agent CMD] [--verify CMD] [--verify-minutes N] [--notify CMD] [--at\|--daily\|--every] [--max-minutes N] [--keep-on-fail]` | queue a task |
+| `init [--yes] [--tests-at HH:MM] [--docs-at HH:MM]` | detect the test command and set up a verified nightly routine |
 | `list`, `rm ID`, `recipes` | show or remove jobs, list recipes |
 | `run [--watch] [--interval S] [--job ID] [--ignore-quota] [--dry-run]` | run due jobs |
 | `status`, `stop [--run ID]` | what is running / waiting now; stop the running agent |
@@ -161,7 +165,7 @@ State lives in `.nightshift/` inside the project (this repository's `.gitignore`
 - Coverage equals the snapshots: no `.git` history, `node_modules`, `build`, `dist`, files over 10 MB or symlinks. Commits, pushes and anything outside the project folder are **not** undone.
 - Only file changes can be rolled back, not messages sent or APIs called. That is why the default agent command does not allow shell access, and why `--verify` should be a read-only check.
 - A passing verify command shows the checks you chose still pass; it does not prove the change is correct. Risk levels are heuristics, not guarantees. Read the diff of anything that matters.
-- Tested on Linux with a fake agent: 111 unit, CLI and HTTP tests on Python 3.11, 3.12 and 3.13, with mutation checks on the guards, and the dashboard clicked through in headless Chromium. **Not tested yet:** a live `claude -p` run, Windows (including the `taskkill` process-tree kill), macOS and Python 3.10.
+- Tested on Linux with a fake agent: 128 unit, CLI and HTTP tests on Python 3.11, 3.12 and 3.13, with mutation checks on the guards, and the dashboard clicked through in headless Chromium. **Not tested yet:** a live `claude -p` run, Windows (including the `taskkill` process-tree kill), macOS and Python 3.10.
 
 ## Development
 

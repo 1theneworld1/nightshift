@@ -9,7 +9,19 @@ import subprocess
 import time
 from pathlib import Path
 
-IGNORED_DIRS = {".git", ".nightshift", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
+IGNORED_DIRS = {
+    ".git", ".nightshift", "node_modules", "__pycache__", ".venv", "venv", "dist", "build",
+    # tool caches that test runs create (a verify command must not look like it left stray files)
+    ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".nox", ".gradle", ".next", ".nuxt",
+}
+BUILD_MARKERS = ("Cargo.toml", "pom.xml", "build.gradle", "build.gradle.kts")
+
+
+def _ignored_dir(dirpath: str, name: str) -> bool:
+    """Ignored folders: the fixed list, plus `target` next to a Cargo/Maven/Gradle build file (build output, often huge)."""
+    if name in IGNORED_DIRS:
+        return True
+    return name == "target" and any(os.path.exists(os.path.join(dirpath, marker)) for marker in BUILD_MARKERS)
 MAX_FILE_BYTES = 10 * 1024 * 1024
 
 
@@ -65,7 +77,7 @@ def scan(root: Path, use_cache: bool = True) -> dict[str, str]:
     fresh: dict[str, list] = {}
     result: dict[str, str] = {}
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [name for name in dirnames if name not in IGNORED_DIRS]
+        dirnames[:] = [name for name in dirnames if not _ignored_dir(dirpath, name)]
         for name in filenames:
             full = Path(dirpath) / name
             try:

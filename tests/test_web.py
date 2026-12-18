@@ -2,6 +2,7 @@ import contextlib
 import http.client
 import io
 import json
+import os
 import re
 import threading
 import time
@@ -13,7 +14,10 @@ from tests.helpers import BaseTestCase
 from tests.test_features import FeatureCase, WRITE_NEW, agent
 
 EVIL_TASK = "<img src=x onerror=alert(1)>"
-EVIL_FILE = "import pathlib; pathlib.Path('x<b>.txt').write_text('<script>alert(\"pwn\")</script>\\n')"
+# Windows forbids "<" in file names, so there the name only carries characters that need escaping too.
+EVIL_NAME = "x&b'.txt" if os.name == "nt" else "x<b>.txt"
+EVIL_NAME_ESCAPED = "x&amp;b&#x27;.txt" if os.name == "nt" else "x&lt;b&gt;.txt"
+EVIL_FILE = f"import pathlib; pathlib.Path({EVIL_NAME!r}).write_text('<script>alert(\"pwn\")</script>\\n')"
 
 
 class WebCase(FeatureCase):
@@ -128,7 +132,7 @@ class PageTests(WebCase):
         self.assertIn("&lt;img src=x onerror=alert(1)&gt;", page)
         self.assertNotIn("<script>alert", page)
         self.assertIn("&lt;script&gt;alert(&quot;pwn&quot;)&lt;/script&gt;", page)
-        self.assertIn("x&lt;b&gt;.txt", page)
+        self.assertIn(EVIL_NAME_ESCAPED, page)
         self.assertEqual(len(re.findall(r"<script", page)), 1)  # only our own nonce'd script
         self.assertEqual(self.forbidden_attributes(page), [])  # the CSP forbids inline styles and event handlers
 

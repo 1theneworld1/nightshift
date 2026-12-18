@@ -27,6 +27,9 @@ pip install git+https://github.com/1theneworld1/nightshift
 
 ```bash
 cd projen
+nightshift init --yes       # test komutunu bulur (pytest, npm, cargo, go, maven, gradle, dotnet, make...) ve doğrulanmış
+                            # gece testi işi ile docs-sync işini kuyruğa alır; --yes olmadan yalnızca planı gösterir
+
 nightshift rule add "prisma/schema.prisma dosyasına ASLA dokunma"   # her ajan istemine eklenir
 
 # hazır bir tarif, test takımınla doğrulanır, her gece 03:30
@@ -81,7 +84,7 @@ Dosyalarını değiştirebildiği için katıdır:
 
 | Katman | Ne yapar |
 | --- | --- |
-| **Doğrulama kapısı** | `--verify KOMUT` tutulacak durumda çalışır. Başarısız olması, zaman aşımı ya da başlayamaması tam geri alma demektir (`--keep-on-fail` onu *yüksek risk* olarak incelemen için bırakır). Komut salt okunur olmalıdır: oluşturduğu dosyalar tekrar silinir. Ajan hiçbir şey değiştirmediyse atlanır. |
+| **Doğrulama kapısı** | `--verify KOMUT` (ya da test komutunu bulması için `--verify auto`) tutulacak durumda çalışır. Başarısız olması, zaman aşımı ya da başlayamaması tam geri alma demektir (`--keep-on-fail` onu *yüksek risk* olarak incelemen için bırakır). Komut salt okunur olmalıdır: oluşturduğu dosyalar tekrar silinir. Ajan hiçbir şey değiştirmediyse atlanır. |
 | **Risk sınıflama** | Her koşu deterministik kurallarla (LLM yok) düşük / orta / yüksek derecelendirilir: silmeler, dosya ve satır sayısı, doğrulama sonucu, kapsam dışı denemeler, hassas yollar (CI iş akışları, lock dosyaları ve manifestler, migration'lar, Dockerfile'lar, SQL/Terraform), geri alınamayan dosyalar. Nedenler listelenir. "Doğrulanmadı" gösterilir ama seviyeyi yükseltmez. |
 | **Kapsam** | `--scope` ajanın değiştirebileceği tek yolları, `--deny` dokunamayacağı yolları belirler. `.env*` (`.env.example` hariç), `*.pem`, `*.key` ve ssh anahtarları her zaman yasaktır. Dışındaki her şey otomatik geri alınır ve "engellendi" diye görünür. |
 | **Onay kapısı** | Başarılı değişiklikler çalışma klasöründe "onay bekliyor" diye kalır. Tekrarlayan iş, önceki koşusu onaylanmadan ya da reddedilmeden yeniden başlamaz. |
@@ -144,6 +147,7 @@ ya da Görev Zamanlayıcı / launchd, ya da bir terminal veya tmux içinde `nigh
 | Komut | Amaç |
 | --- | --- |
 | `add [GÖREV] [--recipe R] [--scope G] [--deny G] [--agent KOMUT] [--verify KOMUT] [--verify-minutes N] [--notify KOMUT] [--at\|--daily\|--every] [--max-minutes N] [--keep-on-fail]` | görev kuyruğa al |
+| `init [--yes] [--tests-at HH:MM] [--docs-at HH:MM]` | test komutunu bul, doğrulanmış gece rutinini kur |
 | `list`, `rm ID`, `recipes` | işleri göster ya da sil, tarifleri listele |
 | `run [--watch] [--interval S] [--job ID] [--ignore-quota] [--dry-run]` | zamanı gelen işleri çalıştır |
 | `status`, `stop [--run ID]` | şu an ne çalışıyor / bekliyor; çalışan ajanı durdur |
@@ -161,7 +165,7 @@ Durum, projenin içindeki `.nightshift/` klasöründe tutulur; kendi `.gitignore
 - Kapsam snapshot'larla aynıdır: `.git` geçmişi, `node_modules`, `build`, `dist`, 10 MB üstü dosyalar ve symlink'ler yok. Commit, push ve proje klasörü dışındaki her şey **geri alınmaz**.
 - Yalnızca dosya değişiklikleri geri alınabilir, gönderilmiş mesaj ya da çağrılmış API değil. Varsayılan ajan komutunun kabuk erişimi vermemesinin ve `--verify` komutunun salt okunur bir kontrol olması gerektiğinin sebebi budur.
 - Geçen bir verify komutu, seçtiğin kontrollerin hâlâ geçtiğini gösterir; değişikliğin doğru olduğunu kanıtlamaz. Risk seviyeleri sezgiseldir, garanti değildir. Önemli olan her şeyin diff'ini oku.
-- Linux'ta sahte ajanla test edildi: Python 3.11, 3.12 ve 3.13'te 111 birim, CLI ve HTTP testi, korumalar için mutasyon kontrolleri; panel başsız Chromium'da tıklanarak denendi. **Henüz test edilmedi:** gerçek bir `claude -p` koşusu, Windows (süreç ağacını öldüren `taskkill` dahil), macOS ve Python 3.10.
+- Linux'ta sahte ajanla test edildi: Python 3.11, 3.12 ve 3.13'te 128 birim, CLI ve HTTP testi, korumalar için mutasyon kontrolleri; panel başsız Chromium'da tıklanarak denendi. **Henüz test edilmedi:** gerçek bir `claude -p` koşusu, Windows (süreç ağacını öldüren `taskkill` dahil), macOS ve Python 3.10.
 
 ## Geliştirme
 
